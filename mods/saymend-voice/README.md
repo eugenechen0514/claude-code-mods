@@ -92,7 +92,7 @@ A remote connection lets a remote host make your Mac open its microphone and pla
 
 ### Known limits
 
-- Barge-in (`bargein`) has not been tried in the remote scenario yet. It relies on live state notifications to tell when you start speaking, and with an extra SSH round trip it may react more slowly than it does locally.
+- Barge-in (`bargein`) works in the remote scenario. It relies on live state notifications to tell when you start speaking, and those travel over SSH, so how quickly it reacts depends on the quality of the connection.
 - Saymend never asks for a password. If your SSH asks for a password or a code every time, set up a key or ssh-agent first.
 
 ## Commands
