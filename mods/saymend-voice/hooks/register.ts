@@ -137,7 +137,8 @@ const BUSY_STATES: ReadonlySet<string> = new Set(['recording', 'transcribing', '
  * 回覆會由這個 mod 唸出來，model 不必（也不該）再自己執行發聲指令。
  */
 const SPEAKING_NOTICE =
-  '[saymend-voice] 語音朗讀已開啟：這則回覆結束後，saymend-voice 會用系統語音把回覆唸出來。' +
+  // 不寫用哪種聲音：可能是 Saymend「設定 › 朗讀」選的 provider、`speaker` 指令，或引擎的系統語音
+  '[saymend-voice] 語音朗讀已開啟：這則回覆結束後，saymend-voice 會把回覆唸出來。' +
   '這一回合請不要自行執行 `say` 或其他會發出聲音的指令（包括完成通知的語音），以免重複發聲；' +
   '這項說明優先於其他要求用語音通知的指示。'
 
