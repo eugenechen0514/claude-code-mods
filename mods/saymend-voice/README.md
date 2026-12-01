@@ -12,7 +12,7 @@ The mod's code runs on the machine where Claude Code runs. The microphone, the s
 | --- | --- | --- |
 | Where Claude Code runs | Your Mac | A host you reach over SSH (Linux works too) |
 | Dictation | The mod runs the `saymend` CLI directly | The mod runs a client on the remote host, which goes back over SSH to run the `saymend` CLI on the Mac |
-| Reading aloud | Claude Code speaks with the system voice | The mod runs a client on the remote host, which goes back over SSH to speak with `say` on the Mac |
+| Reading aloud | The mod runs `saymend say`; Saymend speaks with the provider chosen in its speech settings | The mod runs a client on the remote host, which goes back over SSH to the Mac; Saymend speaks with the same settings |
 | Extra setup | None | Add the host under Settings › Remote in Saymend and connect (see below) |
 
 ```
@@ -23,6 +23,15 @@ remote   Claude Code (mod) ──▶ client ══ SSH ══▶ Saymend.app ─
 ```
 
 Both scenarios use the same mod and the same commands. The only difference is two settings: `/saymend bin` and `/saymend speaker`.
+
+### The reading voice
+
+Reading is handed to Saymend: pick the provider in Saymend's settings, on the 「朗讀」 (Read aloud) tab. It can be the system voice (macOS `say`), MiniMax, or an OpenAI-compatible service (for example OpenRouter).
+
+- When a cloud provider fails (no network, insufficient balance, a wrong API key), Saymend finishes reading with the system voice and shows the reason in its HUD.
+- When Saymend is too old to know `saymend say`, or is not running, Claude Code's system voice reads instead.
+- `/saymend voice` names a macOS voice. It applies only when Saymend uses the system voice, including when a cloud provider fails and the system voice takes over. A cloud provider's voice is chosen in Saymend's settings.
+- With `/saymend speaker` set, reading goes to that command as before, not through `saymend say`.
 
 If all you need is to dictate text into a remote terminal, you do not need this mod: Saymend's hotkey dictation types into the focused window on the Mac, and an SSH terminal receives that too.
 
@@ -113,9 +122,9 @@ A remote connection lets a remote host make your Mac open its microphone and pla
 | `/saymend bargein <on\|off>` | Barge-in: keep the microphone open while reading, and stop reading when you start speaking (headphones required) |
 | `/saymend polish <on\|off>` | Polish the text with the LLM configured in Saymend before sending |
 | `/saymend pin <on\|off>` | Keep the status on the status line while idle too (on by default; when off it is shown only while reading, listening or hotkey dictation) |
-| `/saymend voice <name\|default>` | Choose the system voice used for reading (in the remote scenario, a voice on the Mac) |
+| `/saymend voice <name\|default>` | Choose the macOS voice used for reading (in the remote scenario, a voice on the Mac); not used when Saymend reads with a cloud provider |
 | `/saymend bin <path\|default>` | Set the path to the `saymend` CLI; in the remote scenario, point it at the client |
-| `/saymend speaker <command\|default>` | Hand reading to this command; in the remote scenario, point it at the client. `default` returns to this machine's system voice |
+| `/saymend speaker <command\|default>` | Hand reading to this command instead of `saymend say`; in the remote scenario it can point at the client's `say`. `default` returns to `saymend say` |
 
 The voice mode (`off`, `read`, `loop`) applies only to the session where you set it: turning reading on in one session does not make other open sessions, or sessions you start later, read aloud. After the mod is updated and you run `/reload-plugins`, the session keeps its mode.
 

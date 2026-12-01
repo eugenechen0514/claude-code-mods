@@ -12,7 +12,7 @@ mod 的程式跑在 Claude Code 所在的那台機器上；麥克風、喇叭和
 | --- | --- | --- |
 | Claude Code 在哪裡 | 你的 Mac | 用 SSH 連過去的主機（Linux 也可以） |
 | 聽寫 | mod 直接執行 `saymend` CLI | mod 執行遠端的 client，經 SSH 轉回 Mac 執行 `saymend` CLI |
-| 朗讀 | Claude Code 用系統語音發聲 | mod 執行遠端的 client，經 SSH 轉回 Mac 用 `say` 發聲 |
+| 朗讀 | mod 執行 `saymend say`，由 Saymend 依「設定 › 朗讀」發聲 | mod 執行遠端的 client，經 SSH 轉回 Mac，同樣依「設定 › 朗讀」發聲 |
 | 額外的設定 | 無 | 在 Saymend 的「設定 › 遠端」新增主機並連線（見下方） |
 
 ```
@@ -23,6 +23,15 @@ mod 的程式跑在 Claude Code 所在的那台機器上；麥克風、喇叭和
 ```
 
 兩種情境用的是同一個 mod、同一組指令，差別只在兩個設定：`/saymend bin` 和 `/saymend speaker`。
+
+### 朗讀的聲音
+
+朗讀交給 Saymend：在 Saymend 的「設定 › 朗讀」選 provider，可以是系統語音（macOS `say`）、MiniMax 或 OpenAI compatible（例如 OpenRouter）。
+
+- 雲端 provider 失敗（斷網、餘額不足、API key 錯）時，Saymend 會改用系統語音唸完，並在浮條提示原因。
+- Saymend 太舊（不認得 `saymend say`）或沒在執行時，改用 Claude Code 的系統語音。
+- `/saymend voice` 指的是 macOS 的語音，只在 Saymend 用系統語音時有效（包括雲端失敗、改用系統語音的時候）。雲端 provider 的聲音在 Saymend 的設定頁選。
+- 設了 `/saymend speaker` 就照舊交給那個指令，不經過 `saymend say`。
 
 如果你只需要「用講的把字打進遠端的 terminal」，不需要這個 mod：Saymend 的熱鍵聽寫是在 Mac 上把字打進有焦點的視窗，SSH 的 terminal 也收得到。
 
@@ -113,9 +122,9 @@ mod 的程式跑在 Claude Code 所在的那台機器上；麥克風、喇叭和
 | `/saymend bargein <on\|off>` | 邊唸邊聽：朗讀時就開麥，開口即打斷（需戴耳機） |
 | `/saymend polish <on\|off>` | 送出前先經 Saymend 設定的 LLM 潤飾 |
 | `/saymend pin <on\|off>` | 待命時也把狀態留在狀態列（預設開；關掉後只在朗讀、聆聽或熱鍵聽寫時顯示） |
-| `/saymend voice <名稱\|default>` | 指定朗讀用的系統語音（遠端情境下是 Mac 的語音） |
+| `/saymend voice <名稱\|default>` | 指定朗讀用的 macOS 語音（遠端情境下是 Mac 的語音）；Saymend 用雲端 provider 時不使用 |
 | `/saymend bin <路徑\|default>` | 指定 `saymend` CLI 的路徑；遠端情境指到 client |
-| `/saymend speaker <指令\|default>` | 朗讀改交給這個指令；遠端情境指到 client。`default` 回到這台機器的系統語音 |
+| `/saymend speaker <指令\|default>` | 朗讀改交給這個指令，不經過 `saymend say`；遠端情境可指到 client 的 `say`。`default` 回到 `saymend say` |
 
 語音模式（`off`、`read`、`loop`）只在下指令的那個 session 有效：你在一個 session 開了朗讀，同時開著的其他 session 和之後新開的 session 都不會跟著唸。mod 更新後 `/reload-plugins`，這個 session 的模式還在。
 

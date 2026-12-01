@@ -1,4 +1,4 @@
-// saymend-voice：用 Saymend 本機語音輸入，並以系統語音（macOS `say`）朗讀回覆。
+// saymend-voice：用 Saymend 本機語音輸入，並由 Saymend 朗讀回覆（用 Saymend「設定 › 朗讀」選的 provider）。
 //
 // 跟 Saymend 的唯一介面是 `saymend` CLI（契約 v1）：
 //   saymend dictate --json …  聽寫一段，結果只回傳、不上屏
@@ -7,6 +7,7 @@
 //                             事件會帶 `presence`，是所有 session 的統計
 //   saymend cancel            丟棄目前 CLI 來源的聽寫
 //   saymend status --json     目前狀態
+//   saymend say [-v 語音]     （較新的 Saymend）朗讀 stdin 的文字；舊版不認得就改用引擎的系統語音
 //
 // 模式（存在 $.state，只在當下的 session 有效；其他設定存在 $.store，整台機器共用）：
 //   off   什麼都不做
@@ -19,8 +20,8 @@
 // 就切掉朗讀。喇叭的聲音會被當成有人說話，所以只適合戴耳機時開。
 //
 // 兩種使用情境：
-//   本機  Claude Code 與 Saymend 在同一台 Mac：直接執行 `saymend`，朗讀用引擎的系統語音。
-//   遠端  Claude Code 在 SSH 連過去的主機上：`bin` 與 `speaker` 指到遠端的 client
+//   本機  Claude Code 與 Saymend 在同一台 Mac：直接執行 `saymend`，朗讀用 `saymend say`。
+//   遠端  Claude Code 在 SSH 連過去的主機上：`bin`（與舊設定的 `speaker`）指到遠端的 client
 //         （由 Saymend.app 的「設定 › 遠端」安裝與連線，見 Saymend repo 的 docs/remote.md），
 //         聽寫與朗讀都轉回 Mac 執行。mod 的邏輯兩邊相同。
 
@@ -77,9 +78,9 @@ const USAGE = [
   '  /saymend bargein on|off           listen while reading; talk to interrupt (headphones needed)',
   '  /saymend polish on|off            polish with the LLM set in Saymend before sending',
   '  /saymend pin on|off               keep the status line while idle (default on)',
-  '  /saymend voice <name|default>     system voice used for reading',
+  '  /saymend voice <name|default>     macOS voice for reading (Saymend\'s cloud voices ignore it)',
   '  /saymend bin <path|default>       path of the saymend CLI (the client, when remote)',
-  '  /saymend speaker <command|default>  command that reads aloud (the client, when remote)',
+  '  /saymend speaker <command|default>  command that reads aloud instead of saymend say',
 ].join('\n')
 
 // ── 模組狀態（reload 後歸零；設定值從 $.store 讀回） ──
@@ -88,9 +89,11 @@ let voice: string | undefined
 let bin = 'saymend'
 /**
  * 朗讀改用這個外部指令（介面同 macOS 的 `say`：`[-v 語音]`，文字從 stdin 進）。
- * 沒設定就用引擎的系統語音。遠端使用時設成遠端 client 的 `say`。
+ * 沒設定就用 `saymend say`（Saymend 不支援或沒在執行時，改用引擎的系統語音）。
  */
 let speaker: string | undefined
+/** `saymend say` 能不能用；舊版 Saymend 不認得（exit 2），試過一次就不再試，直接用引擎的系統語音。 */
+let isSaymendSaySupported = true
 /** 邊唸邊聽：迴圈模式下朗讀時就開麥，開口即打斷。 */
 let bargeIn = false
 /** 送出前先讓 Saymend 用設定中的 LLM provider 潤飾（`dictate --polish`）。 */
@@ -240,10 +243,10 @@ async function speak(
   speaking = stop
   refreshStatus($)
   try {
-    if (speaker === undefined) {
-      await $.audio.speak(text, { voice, signal: stop.signal })
-    } else {
+    if (speaker !== undefined) {
       await speakWith($, speaker, text, stop.signal)
+    } else if (!(await speakWithSaymend($, text, stop.signal))) {
+      await $.audio.speak(text, { voice, signal: stop.signal })
     }
 
     return 'done'
@@ -272,7 +275,48 @@ async function speakWith(
   text: string,
   signal: AbortSignal,
 ): Promise<void> {
-  const argv = voice === undefined ? [command] : [command, '-v', voice]
+  const { code, complaint } = await runSpeaker($, [command], text, signal)
+  if (code !== 0) {
+    throw new Error(complaint !== '' ? complaint : `exit code ${String(code)}`)
+  }
+}
+
+/**
+ * 用 `saymend say` 朗讀（Saymend「設定 › 朗讀」選的 provider；雲端失敗時 Saymend 自己會改用系統語音）。
+ * 回傳 false＝這次沒唸，要改用引擎的系統語音：Saymend 太舊不認得 `say`（exit 2，記住不再試）
+ * 或沒在執行（exit 3，下次再試）。其他失敗丟出 Saymend 給的原因。
+ */
+async function speakWithSaymend(
+  $: EngineInterface,
+  text: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (!isSaymendSaySupported) {
+    return false
+  }
+  const { code, complaint } = await runSpeaker($, [bin, 'say'], text, signal)
+  if (code === 0) {
+    return true
+  }
+  if (code === 2) {
+    isSaymendSaySupported = false
+
+    return false
+  }
+  if (code === 3) {
+    return false
+  }
+  throw new Error(complaint !== '' ? complaint.replace(/^saymend: /, '') : `exit code ${String(code)}`)
+}
+
+/** 執行朗讀指令（`[...argv] [-v 語音]`，文字走 stdin），等它結束。中斷時結束行程並丟出錯誤。 */
+async function runSpeaker(
+  $: EngineInterface,
+  base: string[],
+  text: string,
+  signal: AbortSignal,
+): Promise<{ code: number | null; complaint: string }> {
+  const argv = voice === undefined ? base : [...base, '-v', voice]
   const child = $.process.spawn({ argv, input: text })
   child.result.catch(() => undefined)
   const kill = (): void => {
@@ -290,9 +334,8 @@ async function speakWith(
       throw new Error('reading interrupted')
     }
     const { code } = await child.result
-    if (code !== 0) {
-      throw new Error(complaint.trim() !== '' ? complaint.trim() : `exit code ${String(code)}`)
-    }
+
+    return { code, complaint: complaint.trim() }
   } finally {
     signal.removeEventListener('abort', kill)
   }
@@ -848,6 +891,8 @@ export const register: Register = on => {
 
     if (verb === 'bin') {
       bin = value === '' || value === 'default' ? 'saymend' : value
+      // 換了 CLI：新的那支可能認得 `say`，重新試
+      isSaymendSaySupported = true
       await (bin === 'saymend' ? $.store.delete('bin') : $.store.set('bin', bin))
       // 換了 CLI：能力要重新試，監看也馬上改用新的那一支（不等重試間隔）
       isPresenceSupported = true
@@ -863,7 +908,7 @@ export const register: Register = on => {
       return {
         text:
           speaker === undefined
-            ? "speaker: this machine's system voice."
+            ? "speaker: saymend say (Saymend's speech settings; this machine's system voice if Saymend can't)."
             : `speaker: ${speaker} (text on stdin, same interface as macOS say).`,
       }
     }
@@ -879,7 +924,7 @@ export const register: Register = on => {
           `silence: ${silenceMs / 1000}s`,
           `limit: ${limitSeconds}s`,
           `voice: ${voice ?? 'system default'}`,
-          `speaker: ${speaker ?? "this machine's system voice"}`,
+          `speaker: ${speaker ?? 'saymend say'}`,
           `saymend CLI: ${bin}`,
           ...(await describeSaymend($)),
         ].join('\n'),

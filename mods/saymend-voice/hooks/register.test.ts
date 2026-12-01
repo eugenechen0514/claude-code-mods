@@ -74,6 +74,8 @@ type World = {
   voiced: { argv: string[]; input?: string }[]
   /** 外部朗讀指令的行程被結束的次數 */
   voiceKilled: number
+  /** 交給 `saymend say` 的呼叫：argv 與 stdin 的文字 */
+  saymendSaid: { argv: string[]; input?: string }[]
   /** 模擬換到另一個 session：session 內的狀態（$.state）清空，$.store 留著 */
   newSession: () => void
 }
@@ -102,6 +104,11 @@ function world(
     dictateHold?: Promise<void>
     /** 外部朗讀指令失敗時寫到 stderr 的話（有給就以結束碼 1 結束） */
     speakerError?: string
+    /**
+     * `saymend say` 的結果。沒指定＝舊版 Saymend，不認得 `say`（exit 2）：
+     * 原本測「引擎的系統語音」的測試因此照舊走 `$.audio.speak`。
+     */
+    saymendSay?: { code: number; stderr?: string }
     /** `saymend status --json` 的 stdout */
     status?: string
     /**
@@ -125,6 +132,7 @@ function world(
     statuses: [],
     voiced: [],
     voiceKilled: 0,
+    saymendSaid: [],
     newSession: () => {
       held.clear()
     },
@@ -204,6 +212,24 @@ function world(
       }
 
       return { value: { code: 0, signal: null } }
+    }
+    if (e.argv[1] === 'say') {
+      seen.saymendSaid.push({ argv: [...e.argv], input: e.input })
+      next.signal.addEventListener('abort', () => {
+        seen.voiceKilled += 1
+      })
+      const result = script.saymendSay ?? {
+        code: 2,
+        stderr: 'saymend: 未知指令：say',
+      }
+      if (result.code === 0) {
+        await script.speakHold
+      }
+      if (result.stderr !== undefined) {
+        yield { stream: 'stderr' as const, text: `${result.stderr}\n` }
+      }
+
+      return { value: { code: result.code, signal: null } }
     }
     if (e.argv[1] === 'events') {
       if (script.oldCli === true && e.argv.includes('--presence')) {
@@ -404,6 +430,7 @@ test('邊唸邊聽：朗讀時就開麥，聽到開口即切掉朗讀並送出',
   const speech = gate()
   const seen = world(on, {
     speakHold: speech.promise,
+    saymendSay: { code: 0 },
     dictate: {
       lines: [
         '{"v":1,"type":"started"}',
@@ -423,8 +450,9 @@ test('邊唸邊聽：朗讀時就開麥，聽到開口即切掉朗讀並送出',
   const dictate = seen.spawned.find(argv => argv[1] === 'dictate')
   // 待命時間改由 mod 從朗讀結束後起算，不交給 CLI 從開麥起算
   expect(dictate?.includes('--no-speech-seconds')).toBe(false)
-  expect(seen.spoken).toEqual(['這是一段很長的回覆。'])
-  expect(seen.cutOff).toBe(1)
+  expect(seen.saymendSaid.map(call => call.input)).toEqual(['這是一段很長的回覆。'])
+  expect(seen.voiceKilled).toBe(1)
+  expect(seen.spoken).toEqual([])
   expect(seen.submitted).toEqual([{ text: '等一下，先跑測試', asUser: true }])
   speech.open()
 })
@@ -1053,4 +1081,93 @@ test('狀態列：Saymend 沒在執行時是 offline', async ($, on) => {
   await $.session.start(START)
   await clock.settle()
   expect(seen.statuses.at(-1)).toBe('offline｜off')
+})
+
+test('沒設 speaker 時用 saymend say 朗讀（文字走 stdin、帶語音），不用引擎的系統語音', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { saymendSay: { code: 0 } })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'voice Meijia' })
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'read' })
+  await $.turn.complete({ ...TURN, answer: '已完成 `build`。' })
+  await clock.settle()
+
+  expect(seen.saymendSaid).toEqual([{ argv: ['saymend', 'say', '-v', 'Meijia'], input: '已完成 build。' }])
+  expect(seen.spoken).toEqual([])
+  const status = await $.command.run({ ...TYPED, command: 'saymend', args: 'status' })
+  expect(status.text).toContain('speaker: saymend say')
+})
+
+test('舊版 Saymend 不認得 say（exit 2）：改用引擎的系統語音，這個 session 之後不再試', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on)
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'read' })
+  await $.turn.complete({ ...TURN, answer: '第一則。' })
+  await clock.settle()
+  await $.turn.complete({ ...TURN, answer: '第二則。' })
+  await clock.settle()
+
+  expect(seen.saymendSaid).toHaveLength(1)
+  expect(seen.spoken).toEqual(['第一則。', '第二則。'])
+  expect(seen.toasts).toEqual([])
+
+  // 換了 CLI 就重新試
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'bin /opt/saymend' })
+  await $.turn.complete({ ...TURN, answer: '第三則。' })
+  await clock.settle()
+  expect(seen.saymendSaid.at(-1)?.argv).toEqual(['/opt/saymend', 'say'])
+})
+
+test('Saymend 沒在執行（exit 3）：這一次改用引擎的系統語音，下一次仍先試 saymend say', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, { saymendSay: { code: 3, stderr: 'saymend: Saymend.app 未執行' } })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'read' })
+  await $.turn.complete({ ...TURN, answer: '第一則。' })
+  await clock.settle()
+  await $.turn.complete({ ...TURN, answer: '第二則。' })
+  await clock.settle()
+
+  expect(seen.saymendSaid).toHaveLength(2)
+  expect(seen.spoken).toEqual(['第一則。', '第二則。'])
+  expect(seen.toasts).toEqual([])
+})
+
+test('saymend say 失敗：提示 Saymend 給的原因，不再改用其他語音', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on, {
+    saymendSay: { code: 1, stderr: 'saymend: 朗讀失敗：MiniMax：逾時；改用系統語音也失敗：say 失敗' },
+  })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'read' })
+  await $.turn.complete({ ...TURN, answer: '第一則。' })
+  await clock.settle()
+
+  expect(seen.spoken).toEqual([])
+  expect(seen.toasts).toEqual([
+    'Reading aloud failed: 朗讀失敗：MiniMax：逾時；改用系統語音也失敗：say 失敗',
+  ])
+})
+
+test('saymend say 朗讀中送出新的 prompt 會結束它', async ($, on) => {
+  const clock = mock.clock(on)
+  const speech = gate()
+  const seen = world(on, { speakHold: speech.promise, saymendSay: { code: 0 } })
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'read' })
+  await $.turn.complete({ ...TURN, answer: '很長的回覆。' })
+  await clock.settle()
+  expect(seen.saymendSaid).toHaveLength(1)
+
+  await $.prompt.submit({ text: '下一個問題', wait: false, origin: { kind: 'composer' } })
+  await clock.settle()
+  expect(seen.voiceKilled).toBe(1)
+  expect(seen.toasts).toEqual([])
+  speech.open()
 })
