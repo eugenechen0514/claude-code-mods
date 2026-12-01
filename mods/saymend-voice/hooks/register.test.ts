@@ -600,6 +600,8 @@ test('朗讀開著時，送出的 prompt 會附上「不要自行發聲」的說
   expect(seen.contexts).toHaveLength(2)
   expect(seen.contexts[0]).toHaveLength(1)
   expect(seen.contexts[0]?.[0]).toContain('不要自行執行 `say`')
+  // 聲音不一定是系統語音（預設由 Saymend 依「設定 › 朗讀」朗讀），說明裡不寫死
+  expect(seen.contexts[0]?.[0]).not.toContain('系統語音')
   expect(seen.contexts[1]).toEqual([])
 })
 
