@@ -121,7 +121,7 @@ mod 的程式跑在 Claude Code 所在的那台機器上；麥克風、喇叭和
 | `/saymend limit <秒>` | 單段最長可以講多久（10–3600，預設 120） |
 | `/saymend bargein <on\|off>` | 邊唸邊聽：朗讀時就開麥，開口即打斷（需戴耳機） |
 | `/saymend polish <on\|off>` | 送出前先經 Saymend 設定的 LLM 潤飾 |
-| `/saymend pin <on\|off>` | 待命時也把狀態留在狀態列（預設開；關掉後只在朗讀、聆聽或熱鍵聽寫時顯示） |
+| `/saymend pin <on\|off>` | 待命時也把狀態留在狀態列（預設開；關掉後只在朗讀、聆聽或熱鍵聽寫時顯示）。語音模式關著時只顯示 `off` |
 | `/saymend voice <名稱\|default>` | 指定朗讀用的 macOS 語音（遠端情境下是 Mac 的語音）；Saymend 用雲端 provider 時不使用 |
 | `/saymend bin <路徑\|default>` | 指定 `saymend` CLI 的路徑；遠端情境指到 client |
 | `/saymend speaker <指令\|default>` | 朗讀改交給這個指令，不經過 `saymend say`；遠端情境可指到 client 的 `say`。`default` 回到 `saymend say` |
@@ -139,12 +139,12 @@ mod 的程式跑在 Claude Code 所在的那台機器上；麥克風、喇叭和
 待命時狀態列會留一行，格式是「Saymend 的狀態｜這個 session 的語音模式」：
 
 ```
-idle｜off
+off
 idle｜read
 idle｜loop｜2 sessions in loop
 idle｜read｜1 other session in loop
-offline｜off
-unreachable｜off
+offline｜read
+unreachable｜read
 ```
 
 正在做事時，這一行會換成進行中的提示，做完再換回來：
@@ -164,7 +164,7 @@ hotkey dictation…
 - 第二段是**眼前這個 session** 的語音模式：`off` 不朗讀，`read` 朗讀，`loop` 朗讀後自動聆聽。
 - 有別的 session 也開著 `loop` 時，後面會多一段數量。Saymend 一次只收一段聽寫，同時開著兩個 `loop`，你說的話只會送進先開麥的那一個，所以 `loop` 建議一次只在一個 session 開。下 `/saymend loop` 時如果已經有別的 session 開著，也會當場提醒。
 - 數量由 Saymend 統計，所以本機和遠端的 session 會算在一起。這需要 Saymend 0.2.0 以後的版本；較舊的版本不顯示數量，其他功能照常。
-- 非互動的 session（例如 `claude -p`）不會為了這一行去連 Saymend。
+- 語音模式關著時只顯示 `off`，不會為了這一行去連 Saymend（看不到 Saymend 的狀態、`loop` 的數量與熱鍵聽寫的提示）。這一行要靠一條一直開著的 `saymend events` 連線；遠端主機上常同時開著很多 session，每個都連著會把 Saymend 給那台主機的名額佔滿。開了 `read` 或 `loop` 才會連上。
 - 不想常駐就 `/saymend pin off`。
 
 ## 行為說明

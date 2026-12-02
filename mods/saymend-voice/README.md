@@ -121,7 +121,7 @@ A remote connection lets a remote host make your Mac open its microphone and pla
 | `/saymend limit <seconds>` | The longest a single utterance can run (10–3600, default 120) |
 | `/saymend bargein <on\|off>` | Barge-in: keep the microphone open while reading, and stop reading when you start speaking (headphones required) |
 | `/saymend polish <on\|off>` | Polish the text with the LLM configured in Saymend before sending |
-| `/saymend pin <on\|off>` | Keep the status on the status line while idle too (on by default; when off it is shown only while reading, listening or hotkey dictation) |
+| `/saymend pin <on\|off>` | Keep the status on the status line while idle too (on by default; when off it is shown only while reading, listening or hotkey dictation). With voice mode off it shows only `off` |
 | `/saymend voice <name\|default>` | Choose the macOS voice used for reading (in the remote scenario, a voice on the Mac); not used when Saymend reads with a cloud provider |
 | `/saymend bin <path\|default>` | Set the path to the `saymend` CLI; in the remote scenario, point it at the client |
 | `/saymend speaker <command\|default>` | Hand reading to this command instead of `saymend say`; in the remote scenario it can point at the client's `say`. `default` returns to `saymend say` |
@@ -139,12 +139,12 @@ A `speaker` command has the same interface as macOS `say`: `<command> [-v voice]
 While idle, the status line keeps one line in the form "Saymend's state｜this session's voice mode":
 
 ```
-idle｜off
+off
 idle｜read
 idle｜loop｜2 sessions in loop
 idle｜read｜1 other session in loop
-offline｜off
-unreachable｜off
+offline｜read
+unreachable｜read
 ```
 
 While something is happening, the line shows what is in progress instead, and returns to the form above when it is done:
@@ -164,7 +164,7 @@ The fifth line is reading with barge-in on, and the last one means you are dicta
 - The second part is the voice mode of **the session in front of you**: `off` does not read, `read` reads replies aloud, `loop` reads and then listens.
 - When another session also has `loop` on, a count follows. Saymend takes one dictation at a time, so with two sessions in `loop` what you say goes only to the one that opened the microphone first; keep `loop` on in one session at a time. `/saymend loop` also warns you on the spot when another session already has it on.
 - Saymend does the counting, so local and remote sessions are counted together. This needs Saymend 0.2.0 or later; with an older version the count is not shown and everything else works as before.
-- A non-interactive session (for example `claude -p`) does not connect to Saymend just for this line.
+- With voice mode off the line shows only `off` and does not connect to Saymend (so it shows no Saymend state, no `loop` count and no hotkey-dictation notice). The line needs a `saymend events` connection that stays open; a remote host often has many sessions open at once, and if each kept one, they would fill the slots Saymend gives that host. Turning on `read` or `loop` connects.
 - To stop keeping the line, use `/saymend pin off`.
 
 ## Behavior

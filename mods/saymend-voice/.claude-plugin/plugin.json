@@ -1,6 +1,6 @@
 {
   "name": "saymend-voice",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "用 Saymend 本機語音輸入，並由 Saymend 朗讀 Claude 的回覆",
   "types": "./types/index.d.ts"
 }

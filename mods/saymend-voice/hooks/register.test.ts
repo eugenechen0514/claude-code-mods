@@ -74,6 +74,8 @@ type World = {
   voiced: { argv: string[]; input?: string }[]
   /** 外部朗讀指令的行程被結束的次數 */
   voiceKilled: number
+  /** `saymend events` 連線被結束的次數 */
+  eventsKilled: number
   /** 交給 `saymend say` 的呼叫：argv 與 stdin 的文字 */
   saymendSaid: { argv: string[]; input?: string }[]
   /** 模擬換到另一個 session：session 內的狀態（$.state）清空，$.store 留著 */
@@ -132,6 +134,7 @@ function world(
     statuses: [],
     voiced: [],
     voiceKilled: 0,
+    eventsKilled: 0,
     saymendSaid: [],
     newSession: () => {
       held.clear()
@@ -232,6 +235,9 @@ function world(
       return { value: { code: result.code, signal: null } }
     }
     if (e.argv[1] === 'events') {
+      next.signal.addEventListener('abort', () => {
+        seen.eventsKilled += 1
+      })
       if (script.oldCli === true && e.argv.includes('--presence')) {
         yield {
           stream: 'stdout' as const,
@@ -681,12 +687,12 @@ test('/saymend pin on：待命時也顯示 Saymend 狀態與語音模式；off �
   })
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  // 語音模式關著也要能常駐：pin 會自己開始監看 Saymend
+  // 語音模式關著：常駐也只顯示 off，不為了狀態列連 Saymend
   const reply = await $.command.run({ ...TYPED, command: 'saymend', args: 'pin on' })
   await clock.settle()
   expect(reply.text).toContain('pin: on')
-  expect(seen.spawned.some(argv => argv[1] === 'events')).toBe(true)
-  expect(seen.statuses.at(-1)).toBe('idle｜off')
+  expect(seen.spawned.some(argv => argv[1] === 'events')).toBe(false)
+  expect(seen.statuses.at(-1)).toBe('off')
 
   await $.command.run({ ...TYPED, command: 'saymend', args: 'read' })
   await clock.settle()
@@ -704,9 +710,11 @@ test('/saymend pin on：Saymend 連不上時顯示未連線', async ($, on) => {
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.command.run({ ...TYPED, command: 'saymend', args: 'pin on' })
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'read' })
   await clock.settle()
 
-  expect(seen.statuses.at(-1)).toBe('offline｜off')
+  expect(seen.statuses.at(-1)).toBe('offline｜read')
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'off' })
 })
 
 
@@ -880,7 +888,7 @@ test('新 session 的起始模式不會是 loop；舊版存在 store 的模式�
 
 // ── 常駐狀態列預設開、開著 loop 的 session 數 ──
 
-test('常駐狀態列預設開：互動的 session 一開始就監看 Saymend；非互動的 session 不監看', async ($, on) => {
+test('常駐狀態列預設開；語音模式關著時只顯示 off，不連 Saymend（互動與非互動的 session 都一樣）', async ($, on) => {
   const clock = mock.clock(on)
   const stream = gate()
   const seen = world(on, {
@@ -896,13 +904,46 @@ test('常駐狀態列預設開：互動的 session 一開始就監看 Saymend；
   seen.newSession()
   await $.session.start(START)
   await clock.settle()
-  expect(seen.spawned.some(argv => argv[1] === 'events')).toBe(true)
-  expect(seen.statuses.at(-1)).toBe('idle｜off')
+  // 遠端常同時開著很多 session：沒開語音的不該各占一條 events 連線
+  expect(seen.spawned.some(argv => argv[1] === 'events')).toBe(false)
+  expect(seen.statuses.at(-1)).toBe('off')
 
   // 關掉之後只在做事時顯示
   await $.command.run({ ...TYPED, command: 'saymend', args: 'pin off' })
   expect(seen.statuses.at(-1)).toBeUndefined()
   stream.open()
+})
+
+test('語音模式關掉就結束 events 連線，之後也不再重連；再打開才重新監看', async ($, on) => {
+  const clock = mock.clock(on)
+  const stream = gate()
+  const seen = world(on, {
+    stored: { pin: true },
+    events: ['{"v":1,"type":"state","state":"idle","source":null}'],
+    hold: stream.promise,
+  })
+  const eventStreams = (): string[][] => seen.spawned.filter(argv => argv[1] === 'events')
+
+  await $.session.start(START)
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'read' })
+  await clock.settle()
+  expect(eventStreams()).toHaveLength(1)
+  expect(seen.statuses.at(-1)).toBe('idle｜read')
+
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'off' })
+  await clock.settle()
+  expect(seen.eventsKilled).toBe(1)
+  expect(seen.statuses.at(-1)).toBe('off')
+  // 連線結束後也不排重試
+  stream.open()
+  await clock.settle()
+  await clock.advance(120_000)
+  expect(eventStreams()).toHaveLength(1)
+
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'read' })
+  await clock.settle()
+  expect(eventStreams()).toHaveLength(2)
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'off' })
 })
 
 test('開著 loop 的 session 向 Saymend 宣告 presence；狀態列顯示共有幾個，關掉 loop 就不再宣告', async ($, on) => {
@@ -918,10 +959,11 @@ test('開著 loop 的 session 向 Saymend 宣告 presence；狀態列顯示共�
   const eventStreams = (): string[][] => seen.spawned.filter(argv => argv[1] === 'events')
 
   await $.session.start(START)
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'read' })
   await clock.settle()
   expect(eventStreams().at(-1)).toEqual(['saymend', 'events', '--json'])
   // 這個 session 沒開 loop：那 2 個都是別人
-  expect(seen.statuses.at(-1)).toBe('idle｜off｜2 other sessions in loop')
+  expect(seen.statuses.at(-1)).toBe('idle｜read｜2 other sessions in loop')
 
   const reply = await $.command.run({ ...TYPED, command: 'saymend', args: 'loop' })
   await clock.settle()
@@ -1064,25 +1106,27 @@ test('/saymend cancel：中斷朗讀；聆聽中則丟棄這一段（對應 saym
 test('狀態列分得出 offline（Saymend 沒在執行）與 unreachable（遠端連不回 Mac）', async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, {
-    stored: { pin: true },
+    stored: { pin: true, autoRead: true },
     events: ['{"v":1,"type":"error","code":"unreachable","message":"連不上 Mac：Saymend 的遠端連線沒有開著，或 SSH 連線中斷"}'],
   })
 
   await $.session.start(START)
   await clock.settle()
-  expect(seen.statuses.at(-1)).toBe('unreachable｜off')
+  expect(seen.statuses.at(-1)).toBe('unreachable｜read')
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'off' })
 })
 
 test('狀態列：Saymend 沒在執行時是 offline', async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, {
-    stored: { pin: true },
+    stored: { pin: true, autoRead: true },
     events: ['{"v":1,"type":"error","code":"not_running","message":"app 未執行"}'],
   })
 
   await $.session.start(START)
   await clock.settle()
-  expect(seen.statuses.at(-1)).toBe('offline｜off')
+  expect(seen.statuses.at(-1)).toBe('offline｜read')
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'off' })
 })
 
 test('沒設 speaker 時用 saymend say 朗讀（文字走 stdin、帶語音），不用引擎的系統語音', async ($, on) => {
