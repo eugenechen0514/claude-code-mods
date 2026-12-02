@@ -98,7 +98,7 @@ let isSaymendSaySupported = true
 let bargeIn = false
 /** 送出前先讓 Saymend 用設定中的 LLM provider 潤飾（`dictate --polish`）。 */
 let polish = false
-/** 待命時也把 Saymend 的狀態留在 status line（預設開；關掉後只在做事時顯示） */
+/** 待命時也把狀態留在 status line（預設開；關掉後只在做事時顯示）。語音模式關著時只顯示 `off`。 */
 let pin = true
 /** 新 session 的起始模式是 read 而不是 off（預設關） */
 let autoRead = false
@@ -204,6 +204,9 @@ function refreshStatus($: EngineInterface): void {
   } else if (BUSY_STATES.has(saymendState)) {
     // 不是這個 mod 發起的聽寫：使用者按了 Saymend 熱鍵
     $.ui.status('hotkey dictation…')
+  } else if (pin && mode === 'off') {
+    // 語音模式關著時不連 Saymend（見 session.start），沒有 Saymend 的狀態可顯示
+    $.ui.status('off')
   } else if (pin) {
     // 常駐：待命時也留一行，看得到 Saymend 連不連得上、這個 session 的語音模式。
     // 引擎會在前面標上 mod 的名字，所以這裡不再寫 Saymend；用英文，跟指令的字一致
@@ -536,6 +539,23 @@ function startWatcher($: EngineInterface): void {
   void watch($, watchEpoch)
 }
 
+/**
+ * 停止監看（語音模式關掉時）：結束 events 連線，排好的重試也作廢。
+ * events 是長駐連線；遠端常同時開很多 session，沒在用語音的 session 不該一直占著 Saymend 的名額。
+ */
+function stopWatcher(): void {
+  if (!isWatching) {
+    return
+  }
+  isWatching = false
+  watchEpoch += 1
+  retryDelay = RETRY_MS
+  watching?.kill()
+  watching = null
+  saymendState = 'unknown'
+  loopSessions = undefined
+}
+
 /** 馬上重開監看（換了 presence 或換了 `bin`），不等重試的間隔。 */
 function restartWatcher($: EngineInterface): void {
   if (!isWatching) {
@@ -626,8 +646,8 @@ async function setMode($: EngineInterface, next: Mode): Promise<void> {
   if (next === 'off') {
     stopSpeaking()
     listening?.cancel()
-  }
-  if (next !== 'off' || isWatching) {
+    stopWatcher()
+  } else {
     // 沒在監看就開始；已經在監看則視需要換 presence（開關 loop）
     startWatcher($)
   }
@@ -751,8 +771,9 @@ export const register: Register = on => {
         'Dictate one utterance with Saymend and send it (add draft to only fill the prompt box; same as /saymend listen)',
       argumentHint: '[draft]',
     })
-    // 常駐狀態列只對有人在看的 session 有意義；非互動的 session 不為了它一直連著 Saymend
-    if (mode !== 'off' || (pin && e.isInteractive)) {
+    // 語音模式開著才連 Saymend 的 events（長駐連線）。關著時狀態列只顯示 off，不為了它占一條連線：
+    // 遠端主機常同時開著很多 session，每個都連著會把 Saymend 給那台主機的名額佔滿
+    if (mode !== 'off') {
       startWatcher($)
     }
     refreshStatus($)
@@ -869,16 +890,12 @@ export const register: Register = on => {
       if (value === 'on' || value === 'off') {
         pin = value === 'on'
         await (pin ? $.store.delete('pin') : $.store.set('pin', false))
-        if (pin) {
-          // 語音模式關著時原本不監看 Saymend；要常駐顯示就得一直監看
-          startWatcher($)
-        }
         refreshStatus($)
       }
 
       return {
         text: pin
-          ? 'pin: on. The status line stays while idle and shows the Saymend state and this session\'s mode, for example "idle｜read".'
+          ? 'pin: on. The status line stays while idle and shows the Saymend state and this session\'s mode, for example "idle｜read". With voice mode off it shows only "off" and does not connect to Saymend.'
           : 'pin: off. The status line shows only while reading, listening or hotkey dictation.',
       }
     }
