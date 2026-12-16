@@ -9,10 +9,13 @@ import {
   displayState,
   earliestWake,
   expand,
+  formatClock,
   formatRemaining,
   shouldPrune,
   statusText,
   toKept,
+  toSettings,
+  toTimeZone,
   wakesBeforeExpiry,
 } from './logic'
 
@@ -100,6 +103,36 @@ test('wakesBeforeExpiry：到期前 5 秒以前；排程時間過後 1 分鐘內
 test('statusText：有排程時附上 wake 時刻', async () => {
   expect(statusText('idle', 300_000, 100_000, 200_000)).toMatch(/^idle → \d\d:\d\d · wake \d\d:\d\d$/)
   expect(statusText('wait', 300_000, 100_000, 200_000)).toMatch(/^wait → \d\d:\d\d$/)
+})
+
+test('formatClock：指定時區時用該時區的 24 小時制 HH:MM', async () => {
+  const at = Date.UTC(2026, 11, 16, 6, 59)
+  expect(formatClock(at, 'UTC')).toBe('06:59')
+  expect(formatClock(at, 'Asia/Taipei')).toBe('14:59')
+  // 跨日、午夜顯示 00 而不是 24
+  expect(formatClock(Date.UTC(2026, 11, 16, 16, 5), 'Asia/Taipei')).toBe('00:05')
+  expect(formatClock(Date.UTC(2026, 11, 16, 0, 0), 'UTC')).toBe('00:00')
+  // 沒指定時區：跑 hook 那台機器的本地時區
+  const d = new Date(at)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  expect(formatClock(at)).toBe(`${pad(d.getHours())}:${pad(d.getMinutes())}`)
+})
+
+test('statusText：帶時區時到期與 wake 時刻都用該時區', async () => {
+  const now = Date.UTC(2026, 11, 16, 6, 0)
+  expect(statusText('idle', now + 3_540_000, now, now + 600_000, 'Asia/Taipei')).toBe('idle → 14:59 · wake 14:10')
+  expect(statusText('wait', now + 3_540_000, now, undefined, 'UTC')).toBe('wait → 06:59')
+})
+
+test('toTimeZone／toSettings：時區名稱轉成正式寫法，認不得的改用本地時區', async () => {
+  expect(toTimeZone('Asia/Taipei')).toBe('Asia/Taipei')
+  expect(toTimeZone('asia/taipei')).toBe('Asia/Taipei')
+  expect(toTimeZone('Mars/Olympus')).toBeUndefined()
+  expect(toTimeZone('')).toBeUndefined()
+  expect(DEFAULT_SETTINGS.timeZone).toBeUndefined()
+  expect(toSettings({ timeZone: 'Asia/Taipei' }).timeZone).toBe('Asia/Taipei')
+  expect(toSettings({ timeZone: 'Mars/Olympus' }).timeZone).toBeUndefined()
+  expect(toSettings({ timeZone: 8 }).timeZone).toBeUndefined()
 })
 
 test('statusText：wait 時快取還沒過期就附上到期時刻；沒有快取或已過期只顯示 wait', async () => {
@@ -685,13 +718,57 @@ test('set speaker／message 改變提醒的指令與文字', async ($, on) => {
   expect(w.ran).toEqual([{ argv: ['say', '-v', 'Meijia'], stdin: 'app：還剩 60 秒，TTL ' }])
 })
 
+test('set timeZone：狀態列與列表改用該時區；local 回到本機時區；認不得的不存', async ($, on) => {
+  // 06:00 UTC = 14:00 台北；5 分鐘快取在 06:05 UTC 到期
+  const clock = mock.clock(on, { now: Date.UTC(2026, 11, 16, 6, 0) })
+  const w = world(on, clock.sleep)
+
+  await $.session.start(START)
+  await turn($)
+
+  let { text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'set timeZone Asia/Taipei' })
+  expect(text).toBe('timeZone: Asia/Taipei')
+  expect(w.store.get('timeZone')?.value).toBe('Asia/Taipei')
+  expect(w.statuses.at(-1)).toBe('idle → 14:05')
+  ;({ text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'list' }))
+  expect(text).toMatch(/time zone Asia\/Taipei/)
+  expect(text).toMatch(/idle\s+5m\s+14:05/)
+
+  // 大小寫不對也接受，存成正式寫法
+  ;({ text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'set timeZone utc' }))
+  expect(text).toBe('timeZone: UTC')
+  expect(w.statuses.at(-1)).toBe('idle → 06:05')
+
+  ;({ text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'set timeZone Mars/Olympus' }))
+  expect(text).toMatch(/^Unknown time zone: Mars\/Olympus/)
+  expect(w.store.get('timeZone')?.value).toBe('UTC')
+
+  ;({ text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'set timeZone' }))
+  expect(text).toMatch(/^Usage: \/cache-reminder set timeZone/)
+
+  ;({ text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'set timeZone local' }))
+  expect(text).toMatch(/^timeZone: local/)
+  expect(w.store.has('timeZone')).toBe(false)
+  ;({ text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'list' }))
+  expect(text).toMatch(/time zone local/)
+})
+
+test('別的 session 設好的時區：讀 store 套用', async ($, on) => {
+  const clock = mock.clock(on, { now: Date.UTC(2026, 11, 16, 6, 0) })
+  const w = world(on, clock.sleep, { timeZone: 'Asia/Taipei' })
+
+  await $.session.start(START)
+  await turn($)
+  expect(w.statuses.at(-1)).toBe('idle → 14:05')
+})
+
 test('設定寫不進 store：回報未儲存，之後可以重試', async ($, on) => {
   const clock = mock.clock(on)
   const w = world(on, clock.sleep)
 
   await $.session.start(START)
   w.failWrites = true
-  for (const args of ['off', 'set soon5m 30', 'set speaker say', 'set message 嗨']) {
+  for (const args of ['off', 'set soon5m 30', 'set speaker say', 'set message 嗨', 'set timeZone Asia/Taipei', 'set timeZone local']) {
     const { text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args })
     expect(text).toMatch(/Not saved/)
   }

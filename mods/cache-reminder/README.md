@@ -53,6 +53,7 @@ claude plugin install cache-reminder --marketplace eugenechen0514/claude-code-mo
 | `/cache-reminder set soon5m <sec>` | How long before a 5-minute cache expires to remind you (default 60) |
 | `/cache-reminder set soon1h <sec>` | How long before a 1-hour cache expires to remind you (default 300) |
 | `/cache-reminder set minContext <tokens>` | Skip sessions whose context is smaller (default 20000) |
+| `/cache-reminder set timeZone <zone>` | Show times in the status line and the list in this IANA time zone, such as `Asia/Taipei`; `local` goes back to this machine's zone (default `local`) |
 
 Variables in the message: `{project}` (the folder name of the session's directory), `{session}` (the first 8 characters of the session id), `{remaining}` (such as `60 秒` or `5 分鐘`), `{ttl}` (`5m` or `1h`), `{background}` (`，背景工作還在跑` while background work is running, otherwise empty).
 
@@ -75,6 +76,8 @@ This session's state and the time its cache expires:
 | (nothing) | No cache yet (a new conversation, after `/clear`, or after compaction until the next request); or reminders are off |
 
 It shows the expiry time instead of a countdown, so it changes only when the state does or a new request is sent.
+
+Times are in the time zone of the machine Claude Code runs on. On a remote host that is often UTC, so the times look hours off; `/cache-reminder set timeZone Asia/Taipei` fixes the zone they are shown in. The setting lives in each machine's own store, so set it again in a session on the remote host. Once `timeZone` is set, the `TZ` environment variable no longer matters.
 
 ## Known limits
 

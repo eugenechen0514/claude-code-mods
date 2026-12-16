@@ -81,6 +81,8 @@ export type Settings = {
   soon1h: number
   /** context 小於這個值（tokens）就不提醒 */
   minContext: number
+  /** 顯示時刻用的 IANA 時區（例如 Asia/Taipei）；undefined 代表跑 hook 那台機器的本地時區 */
+  timeZone: string | undefined
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -90,6 +92,7 @@ export const DEFAULT_SETTINGS: Settings = {
   soon5m: 60,
   soon1h: 300,
   minContext: 20_000,
+  timeZone: undefined,
 }
 
 /** 把 store 裡讀到的值整理成設定；型別不對的值改用預設。 */
@@ -113,6 +116,23 @@ export function toSettings(raw: Partial<Record<keyof Settings, unknown>>): Setti
     soon5m: num(raw.soon5m, DEFAULT_SETTINGS.soon5m),
     soon1h: num(raw.soon1h, DEFAULT_SETTINGS.soon1h),
     minContext: num(raw.minContext, DEFAULT_SETTINGS.minContext),
+    timeZone: typeof raw.timeZone === 'string' ? toTimeZone(raw.timeZone) : DEFAULT_SETTINGS.timeZone,
+  }
+}
+
+/**
+ * 檢查時區名稱，回傳正式寫法（例如 asia/taipei → Asia/Taipei）；認不得就回傳 undefined。
+ * 以執行環境的 Intl 為準，所以接受它認得的 IANA 名稱與 UTC 這類別名。
+ */
+export function toTimeZone(name: string): string | undefined {
+  if (name.trim() === '') {
+    return undefined
+  }
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: name.trim() }).resolvedOptions().timeZone
+  } catch {
+    // 不認得的時區：Intl 丟 RangeError
+    return undefined
   }
 }
 
@@ -181,12 +201,31 @@ export function formatRemaining(ms: number): string {
   return `${Math.round(seconds / 60)} 分鐘`
 }
 
-/** 毫秒時間戳記轉成本地時間的 HH:MM。 */
-export function formatClock(ms: number): string {
-  const d = new Date(ms)
-  const pad = (n: number) => String(n).padStart(2, '0')
+/** 各時區的 HH:MM formatter；建立 Intl.DateTimeFormat 不便宜，同一個時區共用一個。 */
+const clockFormats = new Map<string, Intl.DateTimeFormat>()
 
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+/**
+ * 毫秒時間戳記轉成 HH:MM（24 小時制）。
+ * 有給 `timeZone` 就用那個時區，否則用跑 hook 那台機器的本地時區（遠端主機常是 UTC）。
+ */
+export function formatClock(ms: number, timeZone?: string): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  if (timeZone === undefined) {
+    const d = new Date(ms)
+
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  }
+
+  let format = clockFormats.get(timeZone)
+  if (format === undefined) {
+    // hourCycle h23：午夜是 00 而不是 24
+    format = new Intl.DateTimeFormat('en-US', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    clockFormats.set(timeZone, format)
+  }
+  const parts = format.formatToParts(ms)
+  const part = (type: 'hour' | 'minute') => Number(parts.find(p => p.type === type)?.value ?? 0)
+
+  return `${pad(part('hour'))}:${pad(part('minute'))}`
 }
 
 /**
@@ -194,24 +233,26 @@ export function formatClock(ms: number): string {
  * Claude 還在跑（wait）時，快取還沒過期就附上到期時刻（之後沒有新請求的話，到那時失效）；
  * 沒有快取或已經過期就只顯示 wait。
  * `wakeAt` 是會在到期前叫醒這個 session 的排程時間（有的話附在後面）。
+ * `timeZone` 是顯示時刻用的時區（見 {@link formatClock}）。
  */
 export function statusText(
   state: DisplayState,
   expires: number | undefined,
   now: number,
   wakeAt?: number,
+  timeZone?: string,
 ): string | undefined {
   switch (state) {
     case 'wait':
-      return expires === undefined || now >= expires ? 'wait' : `wait → ${formatClock(expires)}`
+      return expires === undefined || now >= expires ? 'wait' : `wait → ${formatClock(expires, timeZone)}`
     case 'idle':
     case 'soon': {
       if (expires === undefined) {
         return undefined
       }
-      const wake = wakeAt === undefined ? '' : ` · wake ${formatClock(wakeAt)}`
+      const wake = wakeAt === undefined ? '' : ` · wake ${formatClock(wakeAt, timeZone)}`
 
-      return `${state} → ${formatClock(expires)}${wake}`
+      return `${state} → ${formatClock(expires, timeZone)}${wake}`
     }
     case 'expired':
       return 'expired'
@@ -343,7 +384,7 @@ export function listRow(entry: Entry, now: number, settings: Settings, isSelf: b
   const state = displayState(entry, now, settings)
   const expires = expiresAt(entry)
   // state 欄已經寫明 expired，這裡只放到期時刻
-  const when = expires === undefined ? '-' : formatClock(expires)
+  const when = expires === undefined ? '-' : formatClock(expires, settings.timeZone)
   // 不用 *：Claude Code 會把行首的 * 當成 markdown 項目符號
   const mark = isSelf ? '→' : ' '
   const muted = entry.muted ? ' muted' : ''

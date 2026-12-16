@@ -1,6 +1,6 @@
 {
   "name": "cache-reminder",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "快取快失效、且輪到你回話時，用語音提醒；並列出所有 session 的 prompt cache 何時到期",
   "types": "./types/index.d.ts"
 }
