@@ -1,4 +1,5 @@
-// cache-keeper 放在 $.state 的值（只在當下的 session 有效，reload 後仍在）。
+// cache-keeper 放在 $.state 的值。
+// `clock` 只在這個 process 有效（hot reload 後仍在）；`kept` 隨對話保存，resume 之後還原。
 
 /** 快取的存活時間。 */
 export type CacheTtl = '5m' | '1h'
@@ -28,10 +29,27 @@ export type ClockState = {
   background?: number
 }
 
+/**
+ * 隨對話保存的快取時鐘（`lasts: "transcript"`）：離開後 resume 同一個對話時用它還原。
+ * 會寫進 transcript 檔，所以只放時間與 TTL，還原前要檢查內容。
+ * 排程與背景工作不會跨 process 留下來，不放在這裡。
+ */
+export type KeptClock = {
+  /** 值屬於哪個對話：fork 出來的對話 id 不同，不還原 */
+  sessionId: string
+  lastRequestAt?: number
+  ttl?: CacheTtl
+  lastTtl?: CacheTtl
+  context?: number
+  notifiedFor?: number
+  muted?: boolean
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'cache-keeper': {
       clock: ClockState
+      kept: KeptClock
     }
   }
 }

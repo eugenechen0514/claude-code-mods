@@ -191,16 +191,19 @@ export function formatClock(ms: number): string {
 
 /**
  * 狀態列的文字：顯示到期時刻而非倒數，只在狀態改變時更新。沒有可顯示的就回傳 undefined。
+ * Claude 還在跑（wait）時，快取還沒過期就附上到期時刻（之後沒有新請求的話，到那時失效）；
+ * 沒有快取或已經過期就只顯示 wait。
  * `wakeAt` 是會在到期前叫醒這個 session 的排程時間（有的話附在後面）。
  */
 export function statusText(
   state: DisplayState,
   expires: number | undefined,
+  now: number,
   wakeAt?: number,
 ): string | undefined {
   switch (state) {
     case 'wait':
-      return 'wait'
+      return expires === undefined || now >= expires ? 'wait' : `wait → ${formatClock(expires)}`
     case 'idle':
     case 'soon': {
       if (expires === undefined) {
@@ -255,6 +258,53 @@ export const WAKE_GRACE_MS = 60_000
 
 export function wakesBeforeExpiry(wakeAt: number | undefined, now: number, expires: number): boolean {
   return wakeAt !== undefined && wakeAt + WAKE_GRACE_MS > now && wakeAt <= expires - WAKE_MARGIN_MS
+}
+
+/** 隨對話保存、resume 時還原的快取時鐘（契約裡的 `KeptClock`）。 */
+export type Kept = {
+  sessionId: string
+  lastRequestAt?: number
+  ttl?: Ttl
+  lastTtl?: Ttl
+  context?: number
+  notifiedFor?: number
+  muted?: boolean
+}
+
+function finite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function ttlOf(value: unknown): Ttl | undefined {
+  return value === '5m' || value === '1h' ? value : undefined
+}
+
+/**
+ * 檢查隨對話保存的值能不能用來還原。值存在 transcript 檔裡，檔案可以被改，所以不直接信：
+ * 不是這個對話的回傳 undefined；欄位型別不對的丟掉；
+ * 時鐘要有請求時間和 TTL，而且請求時間不在未來，否則當成沒有時鐘。
+ */
+export function toKept(raw: unknown, sessionId: string, now: number): Kept | undefined {
+  if (typeof raw !== 'object' || raw === null) {
+    return undefined
+  }
+  const value = raw as Record<string, unknown>
+  if (value.sessionId !== sessionId) {
+    return undefined
+  }
+  const lastRequestAt = finite(value.lastRequestAt)
+  const ttl = ttlOf(value.ttl)
+  const hasClock = lastRequestAt !== undefined && ttl !== undefined && lastRequestAt <= now
+
+  return {
+    sessionId,
+    lastRequestAt: hasClock ? lastRequestAt : undefined,
+    ttl: hasClock ? ttl : undefined,
+    lastTtl: ttlOf(value.lastTtl),
+    context: finite(value.context),
+    notifiedFor: hasClock ? finite(value.notifiedFor) : undefined,
+    muted: value.muted === true,
+  }
 }
 
 /** 路徑的最後一段（資料夾名稱）。 */

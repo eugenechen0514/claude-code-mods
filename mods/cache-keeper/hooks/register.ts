@@ -1,4 +1,4 @@
-import type { ClockState } from '../types'
+import type { ClockState, KeptClock } from '../types'
 import type { EngineInterface, Register, Timer, TurnUsage } from 'claude-code'
 
 import {
@@ -21,6 +21,7 @@ import {
   shouldPrune,
   soonMs,
   statusText,
+  toKept,
   toSettings,
   WAKE_GRACE_MS,
   wakesBeforeExpiry,
@@ -28,6 +29,8 @@ import {
 
 /** 這個 session 的快取時鐘（$.state）。 */
 const CLOCK = { plugin: 'cache-keeper', key: 'clock' } as const
+/** 隨對話保存的快取時鐘：離開後 resume 同一個對話時還原。 */
+const KEPT = { plugin: 'cache-keeper', key: 'kept' } as const
 
 /** running 期間只有快取時鐘前進時，寫 store 的最小間隔。 */
 const WRITE_THROTTLE_MS = 60_000
@@ -93,6 +96,10 @@ let backgroundCount = 0
 let timer: Timer | undefined
 /** 最後一次成功寫進 store 的項目 */
 let published: Entry | undefined
+/** session.start 跑過了沒：在那之前還不知道是不是互動 session */
+let started = false
+/** $.state 裡隨對話保存的值目前的內容（JSON）；undefined 表示沒有。內容沒變就不重寫 */
+let keptText: string | undefined
 let lastWriteAt = 0
 /** 上一次設給狀態列的文字；null 表示還沒設過 */
 let lastStatus: string | undefined | null = null
@@ -126,6 +133,7 @@ function resetConversation(): void {
   backgroundCount = 0
   published = undefined
   lastWriteAt = 0
+  keptText = undefined
 }
 
 /** 快取時鐘歸零（compact、換 model 之後，舊的到期時間沒有意義）。 */
@@ -222,6 +230,32 @@ function snapshot(id: string): ClockState {
  * 只有在值裡還沒記下這個到期時間、而且寫入成功時才回傳 true，
  * 新舊副本同時到點也只會有一個拿到提醒權。
  */
+function keptSnapshot(id: string): KeptClock {
+  return { sessionId: id, lastRequestAt, ttl, lastTtl, context, notifiedFor, muted }
+}
+
+/**
+ * 把快取時鐘隨對話保存（引擎每回合寫進 transcript 一次），resume 之後才還原得回來。
+ * 還沒有時鐘、也沒存過就不寫；內容沒變也不寫。時鐘被清掉（compact、換 model）時要寫，
+ * 否則 resume 會還原出舊的時鐘。
+ */
+async function keep($: EngineInterface, id: string): Promise<void> {
+  if (lastRequestAt === undefined && keptText === undefined) {
+    return
+  }
+  const value = keptSnapshot(id)
+  const text = JSON.stringify(value)
+  if (text === keptText) {
+    return
+  }
+  try {
+    await $.state.set(KEPT, value, { lasts: 'transcript' })
+    keptText = text
+  } catch (err) {
+    debug($, `keep: ${String(err)}`)
+  }
+}
+
 async function saveClock($: EngineInterface, claim?: number): Promise<boolean> {
   for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
     const id = sessionId
@@ -244,6 +278,7 @@ async function saveClock($: EngineInterface, claim?: number): Promise<boolean> {
       if (claim !== undefined) {
         notifiedFor = claim
       }
+      await keep($, id)
 
       return true
     }
@@ -256,12 +291,28 @@ async function saveClock($: EngineInterface, claim?: number): Promise<boolean> {
  * session.start（包含 hot reload）時接手：值屬於目前這個對話就還原，
  * 然後把 owner 改成自己，舊副本下次寫入時就會發現並退場。
  */
-async function adopt($: EngineInterface): Promise<void> {
+async function adopt($: EngineInterface, restored?: KeptClock): Promise<void> {
   const id = await currentSession($)
+  const now = await $.clock.now()
   for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
     const held = await $.state.get(CLOCK)
     const value = held.value
     const isOurs = value !== undefined && value.sessionId === id
+    // 隨對話保存的值：引擎剛放回來的（process 內 /resume），或啟動時已經在 $.state 裡的
+    const raw: unknown = restored ?? (await $.state.get(KEPT)).value
+    keptText = raw === undefined ? undefined : JSON.stringify(raw)
+    const kept = isOurs ? undefined : toKept(raw, id, now)
+    if (kept !== undefined) {
+      // 這個 process 沒有這個對話的時鐘（剛啟動，或 process 內 /resume）：用保存的值還原。
+      // 保存過就表示有過主對話 step；排程和背景工作不會跨 process 留下來，不還原。
+      seenStep = true
+      lastRequestAt = kept.lastRequestAt
+      ttl = kept.ttl
+      lastTtl = kept.lastTtl
+      context = kept.context
+      notifiedFor = kept.notifiedFor
+      muted = kept.muted === true
+    }
     if (isOurs) {
       turnRunning = value.turnRunning ?? false
       seenStep = value.seenStep ?? value.lastRequestAt !== undefined
@@ -282,6 +333,8 @@ async function adopt($: EngineInterface): Promise<void> {
     }
     const result = await $.state.set(CLOCK, snapshot(id), { ifVersion: held.version })
     if (result.isSet) {
+      await keep($, id)
+
       return
     }
   }
@@ -307,6 +360,10 @@ async function publish($: EngineInterface): Promise<void> {
     awaiting: isAwaiting(),
     muted,
     updatedAt: now,
+  }
+  // 列表一讀就會清掉的項目不寫（例如 resume 一個過期超過一小時的對話）
+  if (shouldPrune(entry, now)) {
+    return
   }
   const last = published
   if (last !== undefined) {
@@ -383,7 +440,7 @@ async function evaluate($: EngineInterface): Promise<void> {
   const wakesFirst = expires !== undefined && wakesBeforeExpiry(nextWakeAt, now, expires)
   setStatus(
     $,
-    settings.enabled ? statusText(state, expires, wakesFirst ? nextWakeAt : undefined) : undefined,
+    settings.enabled ? statusText(state, expires, now, wakesFirst ? nextWakeAt : undefined) : undefined,
   )
   if (expires !== undefined && ttl !== undefined) {
     const boundaries = [expires - soonMs(ttl, settings), expires]
@@ -574,6 +631,7 @@ export const register: Register = on => {
     })
     isInteractive = e.isInteractive
     cwd = e.cwd
+    started = true
     if (isInteractive) {
       await guard($, 'session.start', async () => {
         await adopt($)
@@ -624,6 +682,23 @@ export const register: Register = on => {
     }
 
     return next(e)
+  })
+
+  on('state.set', { plugin: 'cache-keeper', key: 'kept' }, async ($, e, next) => {
+    const result = await next(e)
+    // 引擎把隨對話保存的值放回來（resume、rewind）。記下它目前的內容，下一次存檔才知道要不要重寫。
+    // 啟動時由 session.start 接手；process 內的 /resume 不會有 session.start，所以在這裡接手。
+    if (next.origin.plugin === 'engine') {
+      keptText = JSON.stringify(e.value)
+      if (started && isInteractive && !retired && sessionId === undefined) {
+        await guard($, 'kept', async () => {
+          await adopt($, e.value)
+          await evaluate($)
+        })
+      }
+    }
+
+    return result
   })
 
   on('classic.Stop', async ($, e, next) => {
