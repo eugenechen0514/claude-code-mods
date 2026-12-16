@@ -101,8 +101,8 @@ test('wakesBeforeExpiry：到期前 5 秒以前；排程時間過後 1 分鐘內
 })
 
 test('statusText：有排程時附上 wake 時刻', async () => {
-  expect(statusText('idle', 300_000, 100_000, 200_000)).toMatch(/^idle → \d\d:\d\d · wake \d\d:\d\d$/)
-  expect(statusText('wait', 300_000, 100_000, 200_000)).toMatch(/^wait → \d\d:\d\d$/)
+  expect(statusText('idle', { expires: 300_000, ttl: '5m' }, 100_000, 200_000)).toMatch(/^idle 5m → \d\d:\d\d · wake \d\d:\d\d$/)
+  expect(statusText('wait', { expires: 300_000, ttl: '5m' }, 100_000, 200_000)).toMatch(/^wait 5m → \d\d:\d\d$/)
 })
 
 test('formatClock：指定時區時用該時區的 24 小時制 HH:MM', async () => {
@@ -120,8 +120,8 @@ test('formatClock：指定時區時用該時區的 24 小時制 HH:MM', async ()
 
 test('statusText：帶時區時到期與 wake 時刻都用該時區', async () => {
   const now = Date.UTC(2026, 11, 16, 6, 0)
-  expect(statusText('idle', now + 3_540_000, now, now + 600_000, 'Asia/Taipei')).toBe('idle → 14:59 · wake 14:10')
-  expect(statusText('wait', now + 3_540_000, now, undefined, 'UTC')).toBe('wait → 06:59')
+  expect(statusText('idle', { expires: now + 3_540_000, ttl: '1h' }, now, now + 600_000, 'Asia/Taipei')).toBe('idle 1h → 14:59 · wake 14:10')
+  expect(statusText('wait', { expires: now + 3_540_000, ttl: '1h' }, now, undefined, 'UTC')).toBe('wait 1h → 06:59')
 })
 
 test('toTimeZone／toSettings：時區名稱轉成正式寫法，認不得的改用本地時區', async () => {
@@ -136,8 +136,8 @@ test('toTimeZone／toSettings：時區名稱轉成正式寫法，認不得的改
 })
 
 test('statusText：wait 時快取還沒過期就附上到期時刻；沒有快取或已過期只顯示 wait', async () => {
-  expect(statusText('wait', 300_000, 299_999)).toMatch(/^wait → \d\d:\d\d$/)
-  expect(statusText('wait', 300_000, 300_000)).toBe('wait')
+  expect(statusText('wait', { expires: 300_000, ttl: '5m' }, 299_999)).toMatch(/^wait 5m → \d\d:\d\d$/)
+  expect(statusText('wait', { expires: 300_000, ttl: '5m' }, 300_000)).toBe('wait')
   expect(statusText('wait', undefined, 0)).toBe('wait')
 })
 
@@ -382,13 +382,13 @@ test('回合結束後，快取到期前 60 秒唸一次提醒', async ($, on) =>
 
   await $.session.start(START)
   await turn($)
-  expect(w.statuses.at(-1)).toMatch(/^idle → \d\d:\d\d$/)
+  expect(w.statuses.at(-1)).toMatch(/^idle 5m → \d\d:\d\d$/)
 
   await clock.advance(239_999)
   expect(w.ran).toEqual([])
   await clock.advance(1)
   expect(w.ran).toEqual([{ argv: ['say', '-r', '180'], stdin: 'app 快取剩 60 秒' }])
-  expect(w.statuses.at(-1)).toMatch(/^soon → /)
+  expect(w.statuses.at(-1)).toMatch(/^soon 5m → /)
 
   await clock.advance(60_000)
   expect(w.statuses.at(-1)).toBe('expired')
@@ -419,10 +419,33 @@ test('1h TTL：依 soon1h 在到期前 5 分鐘提醒', async ($, on) => {
 
   await $.session.start(START)
   await turn($)
+  expect(w.statuses.at(-1)).toMatch(/^idle 1h → \d\d:\d\d$/)
   await clock.advance(3_299_999)
   expect(w.ran).toEqual([])
   await clock.advance(1)
   expect(w.ran.map(r => r.stdin)).toEqual(['app 快取剩 5 分鐘'])
+})
+
+test('狀態列標出 TTL：訂閱方案中途從 1h 掉到 5m 時跟著換', async ($, on) => {
+  const clock = mock.clock(on, { now: Date.UTC(2026, 11, 16, 6, 0) })
+  const w = world(on, clock.sleep, { timeZone: 'UTC' })
+
+  await $.session.start(START)
+  w.usage = usage({ create: 30_000, e1: 30_000 })
+  await turn($)
+  expect(w.statuses.at(-1)).toBe('idle 1h → 07:00')
+
+  // 只讀沒寫：沿用 1h
+  await clock.advance(60_000)
+  w.usage = usage({ read: 30_000 })
+  await turn($)
+  expect(w.statuses.at(-1)).toBe('idle 1h → 07:01')
+
+  // 開始動用額外用量：改寫 5m
+  await clock.advance(60_000)
+  w.usage = usage({ create: 1_000, read: 30_000, e5: 1_000 })
+  await turn($)
+  expect(w.statuses.at(-1)).toBe('idle 5m → 06:07')
 })
 
 test('沒用到快取時不倒數；usage 是 null 時沿用舊值', async ($, on) => {
@@ -453,7 +476,7 @@ test('context 低於門檻不唸，但狀態列照常顯示', async ($, on) => {
   await turn($)
   await clock.advance(240_000)
   expect(w.ran).toEqual([])
-  expect(w.statuses.at(-1)).toMatch(/^soon → /)
+  expect(w.statuses.at(-1)).toMatch(/^soon 5m → /)
 })
 
 // ── 輪到誰 ──
@@ -468,13 +491,13 @@ test('agent 在跑時狀態列也顯示到期時刻，每個請求更新；跑�
   expect(w.statuses.at(-1)).toBe('wait')
   await step($)
   const first = w.statuses.at(-1)
-  expect(first).toMatch(/^wait → \d\d:\d\d$/)
+  expect(first).toMatch(/^wait 5m → \d\d:\d\d$/)
 
   // 兩分鐘後的下一個請求把到期時刻往後推
   await clock.advance(120_000)
   await step($)
   const second = w.statuses.at(-1)
-  expect(second).toMatch(/^wait → \d\d:\d\d$/)
+  expect(second).toMatch(/^wait 5m → \d\d:\d\d$/)
   expect(second).not.toBe(first)
 
   // 工具跑得比快取壽命久：到期時不唸（還輪不到使用者），狀態列不留著過去的時刻
@@ -493,7 +516,7 @@ test('agent 在跑時不提醒；進入 soon 之後才輪到使用者，立刻�
   w.state = { status: 'busy' }
   await clock.advance(250_000)
   expect(w.ran).toEqual([])
-  expect(w.statuses.at(-1)).toMatch(/^wait → \d\d:\d\d$/)
+  expect(w.statuses.at(-1)).toMatch(/^wait 5m → \d\d:\d\d$/)
 
   // 前景工作跑過了提醒時間，之後才跳出權限對話框
   w.state = { status: 'waiting', waitingFor: 'permission prompt' }
@@ -526,7 +549,7 @@ test('timer 先從引擎讀到 waiting：之後同值的事件仍會把 store �
   // 引擎已經是 waiting，但事件還沒送到；timer 先到點
   w.state = { status: 'waiting', waitingFor: 'input needed' }
   await clock.advance(240_000)
-  expect(w.statuses.at(-1)).toMatch(/^soon → /)
+  expect(w.statuses.at(-1)).toMatch(/^soon 5m → /)
   expect(entry(w)?.awaiting).toBe(true)
 
   await $.session.state(w.state)
@@ -553,7 +576,7 @@ test('串流中途被 Esc 關掉：快取時鐘不變，aborted 的 turn.complet
   await $.session.start(START)
   await turn($)
   const expiry = w.statuses.at(-1)?.replace('idle', 'wait')
-  expect(expiry).toMatch(/^wait → \d\d:\d\d$/)
+  expect(expiry).toMatch(/^wait 5m → \d\d:\d\d$/)
 
   await clock.advance(10_000)
   await $.turn.start({ text: '再來', turnId: 't2' })
@@ -569,7 +592,7 @@ test('串流中途被 Esc 關掉：快取時鐘不變，aborted 的 turn.complet
 
   await $.turn.complete({ ...TURN, turnId: 't2', reason: 'aborted', isAborted: true })
   // 仍以 0 發出的請求為準：240s 提醒
-  expect(w.statuses.at(-1)).toMatch(/^idle → /)
+  expect(w.statuses.at(-1)).toMatch(/^idle 5m → /)
   await clock.advance(230_000)
   expect(w.ran.length).toBe(1)
 })
@@ -691,7 +714,7 @@ test('off 時不唸、狀態列清空；on 之後恢復', async ($, on) => {
   expect(w.ran).toEqual([])
 
   await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'on' })
-  expect(w.statuses.at(-1)).toMatch(/^soon → /)
+  expect(w.statuses.at(-1)).toMatch(/^soon 5m → /)
 })
 
 test('別的 session 重新打開提醒：關著時排的 timer 到點就會提醒', async ($, on) => {
@@ -729,7 +752,7 @@ test('set timeZone：狀態列與列表改用該時區；local 回到本機時�
   let { text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'set timeZone Asia/Taipei' })
   expect(text).toBe('timeZone: Asia/Taipei')
   expect(w.store.get('timeZone')?.value).toBe('Asia/Taipei')
-  expect(w.statuses.at(-1)).toBe('idle → 14:05')
+  expect(w.statuses.at(-1)).toBe('idle 5m → 14:05')
   ;({ text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'list' }))
   expect(text).toMatch(/time zone Asia\/Taipei/)
   expect(text).toMatch(/idle\s+5m\s+14:05/)
@@ -737,7 +760,7 @@ test('set timeZone：狀態列與列表改用該時區；local 回到本機時�
   // 大小寫不對也接受，存成正式寫法
   ;({ text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'set timeZone utc' }))
   expect(text).toBe('timeZone: UTC')
-  expect(w.statuses.at(-1)).toBe('idle → 06:05')
+  expect(w.statuses.at(-1)).toBe('idle 5m → 06:05')
 
   ;({ text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'set timeZone Mars/Olympus' }))
   expect(text).toMatch(/^Unknown time zone: Mars\/Olympus/)
@@ -759,7 +782,7 @@ test('別的 session 設好的時區：讀 store 套用', async ($, on) => {
 
   await $.session.start(START)
   await turn($)
-  expect(w.statuses.at(-1)).toBe('idle → 14:05')
+  expect(w.statuses.at(-1)).toBe('idle 5m → 14:05')
 })
 
 test('設定寫不進 store：回報未儲存，之後可以重試', async ($, on) => {
@@ -925,7 +948,7 @@ test('reload：從 $.state 恢復並重排 timer', async ($, on) => {
   w.held.set('clock', savedClock({ turnRunning: false }))
 
   await $.session.start(START)
-  expect(w.statuses.at(-1)).toMatch(/^idle → /)
+  expect(w.statuses.at(-1)).toMatch(/^idle 5m → /)
   await clock.advance(240_000)
   expect(w.ran.length).toBe(1)
 })
@@ -947,12 +970,12 @@ test('reload：主回合在跑、對話框在等人；回答後 agent 繼續跑�
   w.state = { status: 'waiting', waitingFor: 'permission prompt' }
 
   await $.session.start(START)
-  expect(w.statuses.at(-1)).toMatch(/^idle → /)
+  expect(w.statuses.at(-1)).toMatch(/^idle 5m → /)
 
   // 使用者回答了，agent 繼續跑
   w.state = { status: 'busy' }
   await $.session.state(w.state)
-  expect(w.statuses.at(-1)).toMatch(/^wait → \d\d:\d\d$/)
+  expect(w.statuses.at(-1)).toMatch(/^wait 5m → \d\d:\d\d$/)
   await clock.advance(240_000)
   expect(w.ran).toEqual([])
 })
@@ -964,7 +987,7 @@ test('reload：主回合已結束、背景 agent 在跑（busy），仍算輪到
   w.state = { status: 'busy' }
 
   await $.session.start(START)
-  expect(w.statuses.at(-1)).toMatch(/^idle → /)
+  expect(w.statuses.at(-1)).toMatch(/^idle 5m → /)
   await clock.advance(240_000)
   expect(w.ran.length).toBe(1)
 })
@@ -975,7 +998,7 @@ test('reload：已經提醒過這個到期時間，就不再唸', async ($, on) 
   w.held.set('clock', savedClock({ turnRunning: false, notifiedFor: 300_000 }))
 
   await $.session.start(START)
-  expect(w.statuses.at(-1)).toMatch(/^soon → /)
+  expect(w.statuses.at(-1)).toMatch(/^soon 5m → /)
   expect(w.ran).toEqual([])
 })
 
@@ -1058,7 +1081,7 @@ test('resume：新的 process 用保存的值還原，狀態列和列表馬上�
   w.held.set('kept', { value: keptClock(), version: 1 })
 
   await $.session.start(START)
-  expect(w.statuses.at(-1)).toMatch(/^idle → \d\d:\d\d$/)
+  expect(w.statuses.at(-1)).toMatch(/^idle 5m → \d\d:\d\d$/)
   expect(entry(w)?.lastRequestAt).toBe(0)
   expect(entry(w)?.awaiting).toBe(true)
 
@@ -1074,7 +1097,7 @@ test('resume：已經在快到期的區間，馬上提醒一次；之前提醒�
   w.held.set('kept', { value: keptClock(), version: 1 })
 
   await $.session.start(START)
-  expect(w.statuses.at(-1)).toMatch(/^soon → /)
+  expect(w.statuses.at(-1)).toMatch(/^soon 5m → /)
   expect(w.ran.map(r => r.stdin)).toEqual(['app 快取剩 50 秒'])
 })
 
@@ -1084,7 +1107,7 @@ test('resume：離開前已經提醒過這個到期時間，就不再唸', async
   w.held.set('kept', { value: keptClock({ notifiedFor: 300_000 }), version: 1 })
 
   await $.session.start(START)
-  expect(w.statuses.at(-1)).toMatch(/^soon → /)
+  expect(w.statuses.at(-1)).toMatch(/^soon 5m → /)
   await clock.advance(60_000)
   expect(w.ran).toEqual([])
 })
@@ -1188,11 +1211,11 @@ test('排程會在到期前叫醒 session：不唸，狀態列顯示 wake 時刻
   await $.session.start(START)
   await turn($)
   await stop($, { session_crons: [{ ...CRON, next_fire_at: 270_000 }] })
-  expect(w.statuses.at(-1)).toMatch(/^idle → \d\d:\d\d · wake /)
+  expect(w.statuses.at(-1)).toMatch(/^idle 5m → \d\d:\d\d · wake /)
 
   await clock.advance(240_000)
   expect(w.ran).toEqual([])
-  expect(w.statuses.at(-1)).toMatch(/^soon → .* · wake /)
+  expect(w.statuses.at(-1)).toMatch(/^soon 5m → .* · wake /)
 })
 
 test('排程觸發的那一刻（turn.start 還沒到）不唸', async ($, on) => {
@@ -1325,11 +1348,11 @@ test('compact 後清掉倒數；precompute 和被跳過的 compact 不算', asyn
   await $.session.start(START)
   await turn($)
   await $.session.compact({ trigger: 'precompute', messages: summary })
-  expect(w.statuses.at(-1)).toMatch(/^idle → /)
+  expect(w.statuses.at(-1)).toMatch(/^idle 5m → /)
 
   skip = '使用者取消了'
   await $.session.compact({ trigger: 'auto', messages: summary })
-  expect(w.statuses.at(-1)).toMatch(/^idle → /)
+  expect(w.statuses.at(-1)).toMatch(/^idle 5m → /)
 
   skip = undefined
   await $.session.compact({ trigger: 'auto', messages: summary })

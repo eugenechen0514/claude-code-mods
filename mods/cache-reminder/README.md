@@ -74,19 +74,21 @@ Settings are shared by every session on this machine.
 
 ## Status line
 
-This session's state and the time its cache expires:
+This session's state, the cache's TTL and the time it expires:
 
 | Shown | Meaning |
 | --- | --- |
-| `wait → 10:42` | Claude is working; if no further request follows, the cache expires at 10:42. Each request moves the time |
+| `wait 1h → 10:42` | Claude is working; if no further request follows, the 1-hour cache expires at 10:42. Each request moves the time |
 | `wait` | Claude is working, and there is no live cache: the first request has not come back yet, or a tool has run past the expiry |
-| `idle → 10:42` | Your turn; the cache expires at 10:42 |
-| `soon → 10:42` | Your turn, and the cache is about to expire |
-| `idle → 10:42 · wake 10:40` | A schedule will start a turn at 10:40, before the cache expires: no reminder |
+| `idle 1h → 10:42` | Your turn; the 1-hour cache expires at 10:42 |
+| `soon 5m → 10:42` | Your turn, and the 5-minute cache is about to expire |
+| `idle 1h → 10:42 · wake 10:40` | A schedule will start a turn at 10:40, before the cache expires: no reminder |
 | `expired` | The cache has expired |
 | (nothing) | No cache yet (a new conversation, after `/clear`, or after compaction until the next request); or reminders are off |
 
 It shows the expiry time instead of a countdown, so it changes only when the state does or a new request is sent.
+
+On a subscription, `1h` turning into `5m` in the middle of a session means it has started to draw on usage credits: from then on, the cache expires after 5 minutes away.
 
 Times are in the time zone of the machine Claude Code runs on. On a remote host that is often UTC, so the times look hours off; `/cache-reminder set timeZone Asia/Taipei` fixes the zone they are shown in. The setting lives in each machine's own store, so set it again in a session on the remote host. Once `timeZone` is set, the `TZ` environment variable no longer matters.
 

@@ -443,7 +443,13 @@ async function evaluate($: EngineInterface): Promise<void> {
   setStatus(
     $,
     settings.enabled
-      ? statusText(state, expires, now, wakesFirst ? nextWakeAt : undefined, settings.timeZone)
+      ? statusText(
+          state,
+          expires !== undefined && ttl !== undefined ? { expires, ttl } : undefined,
+          now,
+          wakesFirst ? nextWakeAt : undefined,
+          settings.timeZone,
+        )
       : undefined,
   )
   if (expires !== undefined && ttl !== undefined) {
