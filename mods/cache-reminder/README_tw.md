@@ -53,6 +53,7 @@ claude plugin install cache-reminder --marketplace eugenechen0514/claude-code-mo
 | `/cache-reminder set soon5m <秒>` | 5 分鐘的快取在到期前幾秒提醒（預設 60） |
 | `/cache-reminder set soon1h <秒>` | 1 小時的快取在到期前幾秒提醒（預設 300） |
 | `/cache-reminder set minContext <tokens>` | context 小於這個值的 session 不提醒（預設 20000） |
+| `/cache-reminder set timeZone <時區>` | 狀態列和列表用這個 IANA 時區顯示時刻，例如 `Asia/Taipei`；`local` 改回這台電腦的時區（預設 `local`） |
 
 提醒文字可以用的變數：`{project}`（session 所在資料夾的名稱）、`{session}`（session id 前 8 碼）、`{remaining}`（例如 `60 秒`、`5 分鐘`）、`{ttl}`（`5m` 或 `1h`）、`{background}`（有背景工作在跑時是 `，背景工作還在跑`，否則是空字串）。
 
@@ -75,6 +76,8 @@ speaker 以空白切開，不支援引號。提醒文字會從 stdin 傳入，�
 | （空白） | 還沒有快取（新對話、`/clear` 之後、compact 之後的第一個請求之前），或提醒已關閉 |
 
 顯示的是到期時刻而不是倒數，所以只有狀態改變、或有新請求時才會更新。
+
+時刻預設用執行 Claude Code 那台電腦的時區。在遠端主機上跑時，那台主機常常是 UTC，時刻看起來會差好幾個小時；用 `/cache-reminder set timeZone Asia/Taipei` 固定顯示的時區即可。這個設定存在各台電腦自己的 store，遠端主機要在那邊的 session 再設定一次。設了 `timeZone` 之後就不看環境變數 `TZ`。
 
 ## 已知限制
 

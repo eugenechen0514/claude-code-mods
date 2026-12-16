@@ -23,6 +23,7 @@ import {
   statusText,
   toKept,
   toSettings,
+  toTimeZone,
   WAKE_GRACE_MS,
   wakesBeforeExpiry,
 } from './logic'
@@ -39,7 +40,7 @@ const SPEAK_TIMEOUT_MS = 30_000
 /** 條件寫入 $.state 時，版本衝突最多重試幾次。 */
 const SAVE_ATTEMPTS = 3
 
-const SETTING_KEYS = ['enabled', 'speaker', 'message', 'soon5m', 'soon1h', 'minContext'] as const
+const SETTING_KEYS = ['enabled', 'speaker', 'message', 'soon5m', 'soon1h', 'minContext', 'timeZone'] as const
 
 const NOT_SAVED = 'Not saved: the settings store is busy. Try again.'
 
@@ -56,6 +57,7 @@ const USAGE = [
   '  /cache-reminder set soon5m <sec>     remind this long before a 5-minute cache expires (default 60)',
   '  /cache-reminder set soon1h <sec>     remind this long before a 1-hour cache expires (default 300)',
   '  /cache-reminder set minContext <n>   skip sessions whose context is under n tokens (default 20000)',
+  '  /cache-reminder set timeZone <zone>  show times in this IANA time zone, e.g. Asia/Taipei; local = this machine\'s (default local)',
 ].join('\n')
 
 // ── 模組狀態（reload 後歸零；快取時鐘從 $.state 讀回） ──
@@ -440,7 +442,9 @@ async function evaluate($: EngineInterface): Promise<void> {
   const wakesFirst = expires !== undefined && wakesBeforeExpiry(nextWakeAt, now, expires)
   setStatus(
     $,
-    settings.enabled ? statusText(state, expires, now, wakesFirst ? nextWakeAt : undefined) : undefined,
+    settings.enabled
+      ? statusText(state, expires, now, wakesFirst ? nextWakeAt : undefined, settings.timeZone)
+      : undefined,
   )
   if (expires !== undefined && ttl !== undefined) {
     const boundaries = [expires - soonMs(ttl, settings), expires]
@@ -535,6 +539,19 @@ async function saveSetting($: EngineInterface, key: string, value: unknown): Pro
   }
 }
 
+/** 從 $.store 刪掉一個設定（回到預設）；刪不掉時回傳 false（拿不到 lock）。 */
+async function clearSetting($: EngineInterface, key: string): Promise<boolean> {
+  try {
+    await $.store.delete(key)
+
+    return true
+  } catch (err) {
+    debug($, `clear ${key}: ${String(err)}`)
+
+    return false
+  }
+}
+
 async function listEntries($: EngineInterface): Promise<string> {
   await evaluate($)
   const now = await $.clock.now()
@@ -566,7 +583,7 @@ async function listEntries($: EngineInterface): Promise<string> {
   rows.sort((a, b) => order(a) - order(b))
 
   const lines = [
-    `reminders: ${settings.enabled ? 'on' : 'off'} · soon at ${settings.soon5m}s (5m) / ${settings.soon1h}s (1h) · min context ${settings.minContext}`,
+    `reminders: ${settings.enabled ? 'on' : 'off'} · soon at ${settings.soon5m}s (5m) / ${settings.soon1h}s (1h) · min context ${settings.minContext} · time zone ${settings.timeZone ?? 'local'}`,
   ]
   if (rows.length === 0) {
     lines.push('No sessions tracked yet.')
@@ -615,6 +632,32 @@ async function runSet($: EngineInterface, rest: string[], raw: string): Promise<
     await evaluate($)
 
     return `${key}: ${n}`
+  }
+  if (key === 'timeZone') {
+    const usage = 'Usage: /cache-reminder set timeZone <IANA time zone, e.g. Asia/Taipei | local>'
+    const [name] = values
+    if (values.length !== 1 || name === undefined) {
+      return usage
+    }
+    if (name === 'local') {
+      if (!(await clearSetting($, 'timeZone'))) {
+        return NOT_SAVED
+      }
+      await evaluate($)
+
+      return 'timeZone: local (this machine\'s time zone)'
+    }
+    const zone = toTimeZone(name)
+    if (zone === undefined) {
+      return `Unknown time zone: ${name}\n${usage}`
+    }
+    if (!(await saveSetting($, 'timeZone', zone))) {
+      return NOT_SAVED
+    }
+    // 立刻用新的時區重畫狀態列
+    await evaluate($)
+
+    return `timeZone: ${zone}`
   }
 
   return USAGE

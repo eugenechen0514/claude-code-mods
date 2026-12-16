@@ -194,7 +194,10 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 /cache-reminder set soon5m <sec>
 /cache-reminder set soon1h <sec>
 /cache-reminder set minContext <tokens>
+/cache-reminder set timeZone <IANA 時區|local>
 ```
+
+`timeZone`：狀態列與列表顯示時刻用的時區。預設不設（`local`），用跑 hook 那台機器的本地時區；遠端主機常是 UTC，所以提供這個設定。寫入前用 `Intl.DateTimeFormat` 檢查並存成正式寫法（`asia/taipei` → `Asia/Taipei`），認不得的不存；`local` 會刪掉這個 key。設了之後格式化時明確帶 `timeZone`，不受環境變數 `TZ` 影響。
 
 `command.run` 的 `e.args` 是原始字串，`speaker` 用空白切開即可，不支援引號。
 
