@@ -1,3 +1,4 @@
+import type { ClockState } from '../types'
 import type { EngineInterface, Register, Timer, TurnUsage } from 'claude-code'
 
 import {
@@ -25,12 +26,16 @@ import {
 /** 這個 session 的快取時鐘（$.state）。 */
 const CLOCK = { plugin: 'cache-keeper', key: 'clock' } as const
 
-/** running 期間寫 store 的最小間隔：狀態轉換時一律寫，只有 step 的更新會節流。 */
+/** running 期間只有快取時鐘前進時，寫 store 的最小間隔。 */
 const WRITE_THROTTLE_MS = 60_000
 /** 提醒指令（預設 say）最多跑多久。 */
 const SPEAK_TIMEOUT_MS = 30_000
+/** 條件寫入 $.state 時，版本衝突最多重試幾次。 */
+const SAVE_ATTEMPTS = 3
 
 const SETTING_KEYS = ['enabled', 'speaker', 'message', 'soon5m', 'soon1h', 'minContext'] as const
+
+const NOT_SAVED = 'Not saved: the settings store is busy. Try again.'
 
 const USAGE = [
   'Reminds you, out loud, before this conversation\'s prompt cache expires while it is your turn.',
@@ -49,14 +54,29 @@ const USAGE = [
 
 // ── 模組狀態（reload 後歸零；快取時鐘從 $.state 讀回） ──
 
-/** 最近一次寫入 store 時用的 session id：和當下的不同就代表對話換掉了（/clear、resume…） */
+/**
+ * 這份模組副本的識別碼。hot reload 時舊副本排的 timer 可能活到它手上的 hook 收尾：
+ * $.state 記著目前是哪個副本在管，舊副本發現不是自己就退場，不再寫入或提醒。
+ */
+const instanceId = crypto.randomUUID()
+/** 已經由新副本接手 */
+let retired = false
+/**
+ * 世代編號：換對話、session 結束、退場時遞增。timer 與評估都帶著開始時的世代，
+ * 世代變了就作廢（cancel 擋不住已經開始執行的評估）。
+ */
+let generation = 0
+
+/** 目前這個對話的 session id：和當下的不同就代表對話換掉了（/clear、resume…） */
 let sessionId: string | undefined
 let cwd = ''
 let isInteractive = true
-/** 主對話的回合是否在跑（turn.start → turn.complete） */
+/** 主對話的回合是否在跑（turn.start → turn.complete）；存進 $.state，reload 後還原 */
 let turnRunning = false
 /** session.state 是否為 waiting（有對話框在等人） */
 let waiting = false
+/** 這個對話是否已經有過主對話 step：有了才在 store 建立項目 */
+let seenStep = false
 let lastRequestAt: number | undefined
 let ttl: Ttl | undefined
 let lastTtl: Ttl | undefined
@@ -64,26 +84,38 @@ let context: number | undefined
 let notifiedFor: number | undefined
 let muted = false
 let timer: Timer | undefined
+/** 最後一次成功寫進 store 的項目 */
+let published: Entry | undefined
 let lastWriteAt = 0
 /** 上一次設給狀態列的文字；null 表示還沒設過 */
 let lastStatus: string | undefined | null = null
+/** store 寫入依序執行：同一個 key 不會被兩筆並行的寫入交錯覆蓋 */
+let storeQueue: Promise<unknown> = Promise.resolve()
 
 function isAwaiting(): boolean {
   return !turnRunning || waiting
 }
 
-/** 清掉這個對話的一切（session id 換掉、session 結束時）。 */
-function resetConversation(): void {
+/** 作廢目前世代的 timer 與進行中的評估。 */
+function invalidate(): void {
+  generation += 1
   timer?.cancel()
   timer = undefined
+}
+
+/** 清掉這個對話的一切（session id 換掉、session 結束時）。 */
+function resetConversation(): void {
+  invalidate()
   turnRunning = false
   waiting = false
+  seenStep = false
   lastRequestAt = undefined
   ttl = undefined
   lastTtl = undefined
   context = undefined
   notifiedFor = undefined
   muted = false
+  published = undefined
   lastWriteAt = 0
 }
 
@@ -94,25 +126,55 @@ function clearClock(): void {
   notifiedFor = undefined
 }
 
-/** 執行一段工作，吞掉錯誤：這個 mod 不能讓任何 hook 因為自己出錯而失敗。 */
-async function safely(work: () => Promise<void>): Promise<void> {
+function retire(): void {
+  retired = true
+  invalidate()
+}
+
+/** 寫一行到 debug log（`claude --debug`）。 */
+function debug($: EngineInterface, text: string): void {
+  try {
+    $.ui.log(`cache-keeper: ${text}`, { to: 'debug' })
+  } catch {
+    // 連 log 都失敗就算了：不能讓 hook 因此失敗
+  }
+}
+
+/** 執行一段工作，錯誤只記 debug log：這個 mod 不能讓任何 hook 因為自己出錯而失敗。 */
+async function guard($: EngineInterface, label: string, work: () => Promise<void>): Promise<void> {
   try {
     await work()
-  } catch {
-    // 寫 store 拿不到 lock 之類的暫時性錯誤：下一次寫入或評估時會補上
+  } catch (err) {
+    debug($, `${label}: ${String(err)}`)
+  }
+}
+
+/** 排進 store 的寫入佇列，依序執行；回傳這筆工作的結果。 */
+function enqueue<T>(job: () => Promise<T>): Promise<T> {
+  const run = storeQueue.then(job, job)
+  storeQueue = run.catch(() => undefined)
+
+  return run
+}
+
+function setStatus($: EngineInterface, text: string | undefined): void {
+  if (text !== lastStatus) {
+    lastStatus = text
+    $.ui.status(text)
   }
 }
 
 /**
  * 以當下的 session id 為準。和上次用的不同（/clear、resume、branch、rewind…），
- * 就刪掉舊 key 並重置狀態。
+ * 就作廢舊的 timer、重置狀態，並刪掉舊 key。
  */
 async function currentSession($: EngineInterface): Promise<string> {
   const id = await $.session.id()
   if (sessionId !== undefined && id !== sessionId) {
     const old = sessionId
     resetConversation()
-    await safely(() => $.store.delete(entryKey(old)))
+    setStatus($, undefined)
+    await enqueue(() => $.store.delete(entryKey(old))).catch(err => debug($, `delete ${old}: ${String(err)}`))
   }
   sessionId = id
 
@@ -128,51 +190,102 @@ async function readSettings($: EngineInterface): Promise<Settings> {
   return toSettings(raw)
 }
 
-async function saveClock($: EngineInterface): Promise<void> {
-  if (sessionId === undefined) {
-    return
+function snapshot(id: string): ClockState {
+  return {
+    sessionId: id,
+    owner: instanceId,
+    turnRunning,
+    seenStep,
+    lastRequestAt,
+    ttl,
+    lastTtl,
+    context,
+    notifiedFor,
+    muted,
   }
-  const id = sessionId
-  await safely(async () => {
-    await $.state.set(CLOCK, {
-      sessionId: id,
-      lastRequestAt,
-      ttl,
-      lastTtl,
-      context,
-      notifiedFor,
-      muted,
-    })
-  })
-}
-
-async function restoreClock($: EngineInterface): Promise<void> {
-  const held = (await $.state.get(CLOCK)).value
-  if (held === undefined || held.sessionId !== sessionId) {
-    return
-  }
-  lastRequestAt = held.lastRequestAt
-  ttl = held.ttl
-  lastTtl = held.lastTtl
-  context = held.context
-  notifiedFor = held.notifiedFor
-  muted = held.muted === true
 }
 
 /**
- * 把這個 session 的項目整筆寫進 store。`force` 為 false 時（step 的更新），
- * running 期間每 WRITE_THROTTLE_MS 最多寫一次。被別的 session 誤刪也會在下次寫入時補回來。
+ * 用條件寫入把快取時鐘存進 $.state。
+ * 發現值已經由別的副本接手就退場。`claim` 是要提醒的到期時間：
+ * 只有在值裡還沒記下這個到期時間、而且寫入成功時才回傳 true，
+ * 新舊副本同時到點也只會有一個拿到提醒權。
  */
-async function writeEntry($: EngineInterface, force: boolean): Promise<void> {
-  if (!isInteractive) {
-    return
+async function saveClock($: EngineInterface, claim?: number): Promise<boolean> {
+  for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
+    const id = sessionId
+    if (retired || id === undefined) {
+      return false
+    }
+    const held = await $.state.get(CLOCK)
+    const current = held.value
+    if (current !== undefined && current.owner !== instanceId) {
+      retire()
+
+      return false
+    }
+    if (claim !== undefined && current?.sessionId === id && current.notifiedFor === claim) {
+      return false
+    }
+    const value = { ...snapshot(id), notifiedFor: claim ?? notifiedFor }
+    const result = await $.state.set(CLOCK, value, { ifVersion: held.version })
+    if (result.isSet) {
+      if (claim !== undefined) {
+        notifiedFor = claim
+      }
+
+      return true
+    }
   }
+
+  return false
+}
+
+/**
+ * session.start（包含 hot reload）時接手：值屬於目前這個對話就還原，
+ * 然後把 owner 改成自己，舊副本下次寫入時就會發現並退場。
+ */
+async function adopt($: EngineInterface): Promise<void> {
   const id = await currentSession($)
-  const now = await $.clock.now()
-  if (!force && !isAwaiting() && now - lastWriteAt < WRITE_THROTTLE_MS) {
+  for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
+    const held = await $.state.get(CLOCK)
+    const value = held.value
+    const isOurs = value !== undefined && value.sessionId === id
+    if (isOurs) {
+      turnRunning = value.turnRunning ?? false
+      seenStep = value.seenStep ?? value.lastRequestAt !== undefined
+      lastRequestAt = value.lastRequestAt
+      ttl = value.ttl
+      lastTtl = value.lastTtl
+      context = value.context
+      notifiedFor = value.notifiedFor
+      muted = value.muted === true
+    }
+    const state = (await $.session.info()).state
+    waiting = state?.status === 'waiting'
+    if (!isOurs || value.turnRunning === undefined) {
+      // 沒有舊資料：引擎說 busy 就先當成主回合在跑（安靜的一側）
+      turnRunning = state?.status === 'busy'
+    }
+    const result = await $.state.set(CLOCK, snapshot(id), { ifVersion: held.version })
+    if (result.isSet) {
+      return
+    }
+  }
+}
+
+/**
+ * 把這個 session 的項目整筆寫進 store。和上次成功寫入的相同就不寫；
+ * running 期間只有快取時鐘前進時，每 WRITE_THROTTLE_MS 最多寫一次。
+ * 狀態轉換與第一個有效的 step 一律寫。寫入失敗記 debug log，下次再補。
+ */
+async function publish($: EngineInterface): Promise<void> {
+  const id = sessionId
+  if (!isInteractive || retired || id === undefined || !seenStep) {
     return
   }
-  lastWriteAt = now
+  const gen = generation
+  const now = await $.clock.now()
   const entry: Entry = {
     sessionId: id,
     cwd,
@@ -182,70 +295,102 @@ async function writeEntry($: EngineInterface, force: boolean): Promise<void> {
     muted,
     updatedAt: now,
   }
-  await safely(() => $.store.set(entryKey(id), entry))
+  const last = published
+  if (last !== undefined) {
+    const sameShape =
+      last.sessionId === entry.sessionId &&
+      last.cwd === entry.cwd &&
+      last.ttl === entry.ttl &&
+      last.awaiting === entry.awaiting &&
+      last.muted === entry.muted
+    if (sameShape && last.lastRequestAt === entry.lastRequestAt) {
+      return
+    }
+    const onlyClockMoved =
+      sameShape && last.lastRequestAt !== undefined && entry.lastRequestAt !== undefined
+    if (onlyClockMoved && !entry.awaiting && now - lastWriteAt < WRITE_THROTTLE_MS) {
+      return
+    }
+  }
+  await enqueue(async () => {
+    if (gen !== generation || retired) {
+      return
+    }
+    await $.store.set(entryKey(id), entry)
+    published = entry
+    lastWriteAt = now
+  }).catch(err => debug($, `write ${id}: ${String(err)}`))
 }
 
-function setStatus($: EngineInterface, text: string | undefined): void {
-  if (text !== lastStatus) {
-    lastStatus = text
-    $.ui.status(text)
+/** 排下一個邊界（進入 soon，或到期）的 timer。一個 session 只有一支。 */
+function schedule($: EngineInterface, now: number, expires: number, soonAt: number): void {
+  timer?.cancel()
+  timer = undefined
+  const nextAt = now < soonAt ? soonAt : now < expires ? expires : undefined
+  if (nextAt === undefined) {
+    return
   }
+  const gen = generation
+  timer = $.clock.after(nextAt - now, () => {
+    if (gen === generation && !retired) {
+      evaluate($).catch(err => debug($, `timer: ${String(err)}`))
+    }
+  })
 }
 
 /**
- * 重新評估：更新狀態列、重排 timer，該提醒時提醒。
- * timer 觸發、turn.complete、session.state 改變、session.start 恢復之後都會呼叫。
+ * 重新評估：更新狀態列、重排 timer、同步 store，該提醒時提醒。
+ * timer 觸發、turn.start／complete、session.state、session.start 之後都會呼叫。
+ * 提醒關閉時 timer 照樣排，只是到點不唸：別的 session 重新打開後，下一個邊界就會生效。
  */
 async function evaluate($: EngineInterface): Promise<void> {
-  if (!isInteractive) {
+  if (!isInteractive || retired) {
     return
   }
+  const gen = generation
+  const stale = () => gen !== generation || retired
   // 事件只是重新評估的時機；「是否在等人」以引擎當下的狀態為準
-  await safely(async () => {
+  await guard($, 'session.info', async () => {
     const state = (await $.session.info()).state
-    if (state !== undefined) {
+    if (state !== undefined && !stale()) {
       waiting = state.status === 'waiting'
     }
   })
   const now = await $.clock.now()
   const settings = await readSettings($)
-  timer?.cancel()
-  timer = undefined
-
-  if (!settings.enabled) {
-    setStatus($, undefined)
-
+  if (stale()) {
     return
   }
 
   const clock = { lastRequestAt, ttl, awaiting: isAwaiting() }
   const expires = expiresAt(clock)
   const state = displayState(clock, now, settings)
-  setStatus($, statusText(state, expires))
-
-  if (expires === undefined || ttl === undefined) {
-    return
+  setStatus($, settings.enabled ? statusText(state, expires) : undefined)
+  if (expires !== undefined && ttl !== undefined) {
+    schedule($, now, expires, expires - soonMs(ttl, settings))
+  } else {
+    timer?.cancel()
+    timer = undefined
   }
+  await publish($)
 
-  // 一個 session 只有一支 timer：排在下一個邊界（進入 soon，或到期）
-  const soonAt = expires - soonMs(ttl, settings)
-  const nextAt = now < soonAt ? soonAt : now < expires ? expires : undefined
-  if (nextAt !== undefined) {
-    timer = $.clock.after(nextAt - now, () => {
-      void evaluate($)
-    })
-  }
-
-  if (
+  const shouldRemind =
+    settings.enabled &&
+    expires !== undefined &&
     state === 'soon' &&
     notifiedFor !== expires &&
     !muted &&
     context !== undefined &&
     context >= settings.minContext
-  ) {
-    notifiedFor = expires
-    await saveClock($)
-    void remind($, settings, expires - now)
+  if (!shouldRemind || stale()) {
+    return
+  }
+  // 播之前取得這個到期時間的提醒權：新舊副本、重複的事件都只會唸一次
+  if (await saveClock($, expires)) {
+    if (stale()) {
+      return
+    }
+    await remind($, settings, expires - (await $.clock.now()))
   }
 }
 
@@ -273,30 +418,42 @@ async function remind($: EngineInterface, settings: Settings, remainingMs: numbe
 
 /** 一個主對話 step 回來了：用請求發出的時間和 usage 更新快取時鐘。 */
 async function onStep($: EngineInterface, at: number, usage: TurnUsage | null): Promise<void> {
-  // 沒有 usage：沿用舊值（提醒偏早是安全側）
-  if (usage === null) {
-    return
-  }
   await currentSession($)
-  context = contextTokens(usage)
-  const decided = decideTtl(usage, lastTtl)
-  if (decided === null) {
-    // 這次請求完全沒用到快取：不倒數
-    clearClock()
-  } else {
-    lastRequestAt = at
-    ttl = decided
-    if (usage.cache_creation_input_tokens > 0) {
-      lastTtl = decided
+  seenStep = true
+  // 沒有 usage：快取時鐘沿用舊值（提醒偏早是安全側）
+  if (usage !== null) {
+    context = contextTokens(usage)
+    const decided = decideTtl(usage, lastTtl)
+    if (decided === null) {
+      // 這次請求完全沒用到快取：不倒數
+      clearClock()
+    } else {
+      lastRequestAt = at
+      ttl = decided
+      if (usage.cache_creation_input_tokens > 0) {
+        lastTtl = decided
+      }
     }
   }
   await saveClock($)
-  await writeEntry($, false)
   await evaluate($)
 }
 
+/** 在 $.store 寫一個設定；寫不進去時回傳 false（拿不到 lock）。 */
+async function saveSetting($: EngineInterface, key: string, value: unknown): Promise<boolean> {
+  try {
+    await $.store.set(key, value)
+
+    return true
+  } catch (err) {
+    debug($, `set ${key}: ${String(err)}`)
+
+    return false
+  }
+}
+
 async function listEntries($: EngineInterface): Promise<string> {
-  await writeEntry($, true)
+  await evaluate($)
   const now = await $.clock.now()
   const settings = await readSettings($)
   const rows: { entry: Entry; isSelf: boolean }[] = []
@@ -306,7 +463,7 @@ async function listEntries($: EngineInterface): Promise<string> {
     if (!key.startsWith(ENTRY_PREFIX)) {
       continue
     }
-    await safely(async () => {
+    await guard($, `list ${key}`, async () => {
       const held = await $.store.get(key, { isVersioned: true })
       if (!isEntry(held.value) || shouldPrune(held.value, now)) {
         // 用版本比對刪除：擁有者剛好更新了就不刪
@@ -346,7 +503,9 @@ async function runSet($: EngineInterface, rest: string[], raw: string): Promise<
     if (values.length === 0) {
       return 'Usage: /cache-keeper set speaker <argv…>  (e.g. say -r 180)'
     }
-    await $.store.set('speaker', values)
+    if (!(await saveSetting($, 'speaker', values))) {
+      return NOT_SAVED
+    }
 
     return `speaker: ${values.join(' ')} (the message goes to its stdin)`
   }
@@ -356,7 +515,9 @@ async function runSet($: EngineInterface, rest: string[], raw: string): Promise<
     if (text.trim() === '') {
       return 'Usage: /cache-keeper set message <text>'
     }
-    await $.store.set('message', text)
+    if (!(await saveSetting($, 'message', text))) {
+      return NOT_SAVED
+    }
 
     return `message: ${text}`
   }
@@ -365,7 +526,9 @@ async function runSet($: EngineInterface, rest: string[], raw: string): Promise<
     if (values.length !== 1 || !Number.isInteger(n) || n < 0) {
       return `Usage: /cache-keeper set ${key} <non-negative integer>`
     }
-    await $.store.set(key, n)
+    if (!(await saveSetting($, key, n))) {
+      return NOT_SAVED
+    }
     await evaluate($)
 
     return `${key}: ${n}`
@@ -385,31 +548,23 @@ export const register: Register = on => {
     })
     isInteractive = e.isInteractive
     cwd = e.cwd
-    if (!isInteractive) {
-      return result
+    if (isInteractive) {
+      await guard($, 'session.start', async () => {
+        await adopt($)
+        await evaluate($)
+      })
     }
-    await safely(async () => {
-      await currentSession($)
-      await restoreClock($)
-      // reload 時正在跑的回合聽不到 turn.start：引擎說 busy 就先當成主回合在跑（安靜的一側）
-      const state = (await $.session.info()).state
-      turnRunning = state?.status === 'busy'
-      waiting = state?.status === 'waiting'
-      await writeEntry($, true)
-      await evaluate($)
-    })
 
     return result
   })
 
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined && isInteractive) {
-      await safely(async () => {
+    if (e.agentId === undefined && isInteractive && !retired) {
+      await guard($, 'turn.start', async () => {
         await currentSession($)
         turnRunning = true
         muted = false
         await saveClock($)
-        await writeEntry($, true)
         await evaluate($)
       })
     }
@@ -418,23 +573,23 @@ export const register: Register = on => {
   })
 
   on('turn.step', async function* ($, e, next) {
-    if (e.agentId !== undefined || !isInteractive) {
+    if (e.agentId !== undefined || !isInteractive || retired) {
       return yield* next(e)
     }
     // 快取壽命從請求「發出」算起：在 next(e) 之前記時間（實際發出只會更晚，提醒偏早是安全側）
     const at = await $.clock.now()
-    // 使用者按 Esc 時 generator 可能在這裡被收掉：還沒拿到 usage 就什麼都不改，狀態保持一致
+    // 使用者按 Esc 時 generator 會在這裡被收掉：還沒拿到 usage 之前什麼都沒改，不需要清理
     const result = yield* next(e)
-    await safely(() => onStep($, at, result.usage))
+    await guard($, 'turn.step', () => onStep($, at, result.usage))
 
     return result
   })
 
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined && isInteractive) {
-      await safely(async () => {
+    if (e.agentId === undefined && isInteractive && !retired) {
+      await guard($, 'turn.complete', async () => {
         turnRunning = false
-        await writeEntry($, true)
+        await saveClock($)
         await evaluate($)
       })
     }
@@ -443,12 +598,11 @@ export const register: Register = on => {
   })
 
   on('session.state', async ($, e, next) => {
-    // 只用來判斷「在等人」；busy／idle 不代表主回合（背景 agent 在跑時也是 busy）
-    const isWaiting = e.status === 'waiting'
-    if (isInteractive && isWaiting !== waiting) {
-      await safely(async () => {
-        waiting = isWaiting
-        await writeEntry($, true)
+    // 只用來判斷「在等人」；busy／idle 不代表主回合（背景 agent 在跑時也是 busy）。
+    // 不因為值相同就略過：evaluate 會以引擎當下的狀態為準，並在有變化時同步 store
+    if (isInteractive && !retired) {
+      await guard($, 'session.state', async () => {
+        waiting = e.status === 'waiting'
         await evaluate($)
       })
     }
@@ -458,12 +612,12 @@ export const register: Register = on => {
 
   on('session.compact', async ($, e, next) => {
     const result = await next(e)
-    if (e.agentId === undefined && e.trigger !== 'precompute' && !('skip' in result && result.skip)) {
+    const isSkipped = 'skip' in result && result.skip !== undefined
+    if (e.agentId === undefined && e.trigger !== 'precompute' && !isSkipped && !retired) {
       // 對話被壓縮：下一個請求一定重寫快取，舊的到期時間沒有意義
-      await safely(async () => {
+      await guard($, 'session.compact', async () => {
         clearClock()
         await saveClock($)
-        await writeEntry($, true)
         await evaluate($)
       })
     }
@@ -472,22 +626,26 @@ export const register: Register = on => {
   })
 
   on('classic.PostModelSwitch', async ($, e, next) => {
-    // 換 model：快取跟著 model 走，舊的到期時間沒有意義
-    await safely(async () => {
-      clearClock()
-      await saveClock($)
-      await writeEntry($, true)
-      await evaluate($)
-    })
+    if (!retired) {
+      // 換 model：快取跟著 model 走，舊的到期時間沒有意義
+      await guard($, 'model switch', async () => {
+        clearClock()
+        await saveClock($)
+        await evaluate($)
+      })
+    }
 
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
-    await safely(() => $.store.delete(entryKey(e.sessionId)))
+    // 先作廢舊工作與 timer、清掉狀態列（/clear 之後不會有新的 session.start），再盡力刪 key
     resetConversation()
     sessionId = undefined
-    lastStatus = null
+    setStatus($, undefined)
+    await enqueue(() => $.store.delete(entryKey(e.sessionId))).catch(err =>
+      debug($, `delete ${e.sessionId}: ${String(err)}`),
+    )
 
     return next(e)
   })
@@ -500,10 +658,14 @@ export const register: Register = on => {
       return { text: await listEntries($) }
     }
     if (verb === 'on' || verb === 'off') {
-      await $.store.set('enabled', verb === 'on')
+      if (!(await saveSetting($, 'enabled', verb === 'on'))) {
+        return { text: NOT_SAVED }
+      }
       await evaluate($)
 
-      return { text: `reminders: ${verb} (every session on this machine)` }
+      return {
+        text: `reminders: ${verb} (every session on this machine; others pick it up at their next check)`,
+      }
     }
     if (verb === 'test') {
       const settings = await readSettings($)
@@ -518,7 +680,7 @@ export const register: Register = on => {
     if (verb === 'mute') {
       muted = true
       await saveClock($)
-      await writeEntry($, true)
+      await evaluate($)
 
       return { text: 'muted: no reminder for this session until your next message' }
     }

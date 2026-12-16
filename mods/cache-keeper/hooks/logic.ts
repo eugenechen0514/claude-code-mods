@@ -246,7 +246,8 @@ export function listRow(entry: Entry, now: number, settings: Settings, isSelf: b
   const expires = expiresAt(entry)
   // state 欄已經寫明 expired，這裡只放到期時刻
   const when = expires === undefined ? '-' : formatClock(expires)
-  const mark = isSelf ? '*' : ' '
+  // 不用 *：Claude Code 會把行首的 * 當成 markdown 項目符號
+  const mark = isSelf ? '→' : ' '
   const muted = entry.muted ? ' muted' : ''
 
   return `${mark} ${entry.sessionId.slice(0, 8)}  ${state.padEnd(7)} ${(entry.ttl ?? '-').padEnd(3)} ${when.padEnd(7)}  ${baseName(entry.cwd)}${muted}`

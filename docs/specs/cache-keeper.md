@@ -1,6 +1,6 @@
 # Spec：`cache-keeper` mod
 
-> 狀態：設計定案。經 reviewer 兩輪審查（第二輪結論：有條件 Go，條件已滿足），§8 spike (a)(b)(d) 已完成（2026-12-16）。
+> 狀態：已實作（PR #4）。設計經 reviewer 兩輪審查，§8 spike (a)(b)(d) 已完成（2026-12-16）；PR review 的修正已併入本文（§4「reload 與作廢」、§6 寫入規則）。
 > 最低版本：Claude Code **2.1.348**（`session.state` 事件、`$.store` 的 lock 與版本都是這版才有）。
 
 ## 1. 要解的問題
@@ -30,7 +30,7 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 - **`prompt.submit`**：slash command 也會觸發，也包含別的來源的 prompt 和排隊中的 prompt，**不能拿來當「使用者回話」的訊號**。
 - **`tool.call`／`tool.run` hook 有副作用**（`n.ts:5926-5933`）：只要 matcher 可能比對到某個工具，即使只是 `next(e)` 傳下去，也會關掉該工具的部分功能（例如 web fetch／web search 移到背景執行）。**本 mod 不掛任何 `tool.*` hook。**
 - **`tool.check` 無法判斷真的有對話框**：`ask` 可能交給對話框、auto mode 的 classifier 或 host 處理，結果不會說是誰回答的。
-- **hot reload**：會讓 `$.clock.after`、`$.clock.every` 排的 timer 消失，重新載入後會再觸發一次 `session.start`。
+- **hot reload**：`every` 會停；`after`、`sleep` 會等舊副本手上的 hook 收尾才結束，所以**舊副本的 timer 可能在 reload 後仍觸發一次**（`n.ts:4970-4979`）。重新載入後會再觸發一次 `session.start`。`timer.cancel()` 擋不住已經開始執行的 callback。
 - **快取會提早失效的情況**：換 model、改 effort、開 fast mode、MCP 或 plugin 變動、compact 都會讓下一個請求 miss。所以本 mod 算出來的到期時間只是**上界**。
 
 ## 3. 範圍
@@ -65,15 +65,23 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 | 事件 | 動作 |
 |---|---|
 | `turn.start`（主對話，`agentId` 為空） | `turnRunning = true`；解除 mute |
-| `turn.step`（主對話） | `yield* next(e)` **之前**用 `$.clock.now()` 記下 `at`；拿到 `usage` 後才更新 `lastRequestAt`、`ttl`、context 並重排 timer。`usage === null` 時沿用舊值。用 try/finally，避免使用者按 Esc 時 generator 被直接收掉；finally 裡**不能**讓任何錯誤丟出來 |
-| `turn.complete`（主對話，四種 `reason` 都算） | `turnRunning = false` → 重新評估 |
-| `session.state` | `waiting = (e.status === 'waiting')` → 重新評估。只用來判斷「在等人」，**不用** `busy`／`idle` 判斷主對話有沒有在跑（背景 agent 在跑時會一直是 `busy`）。處理要冪等（可能重複收到同一個狀態） |
-| `session.compact`（主對話、真的有 compact、不是 `precompute`） | 清掉倒數，等下一個請求的 usage |
+| `turn.step`（主對話） | `yield* next(e)` **之前**用 `$.clock.now()` 記下 `at`；拿到 `usage` 後才更新 `lastRequestAt`、`ttl`、context 並重排 timer。`usage === null` 時沿用舊值。使用者按 Esc 時 generator 會在 `yield*` 處被收掉：在那之前只取了本地時間、什麼狀態都沒改，所以**不需要** try/finally（也不要在 finally 等提早關閉會 reject 的 `stream.result`）。之後 aborted 的 `turn.complete` 會解除 wait |
+| `turn.complete`（主對話，四種 `reason` 都算） | `turnRunning = false`，存進 `$.state` → 重新評估 |
+| `session.state` | `waiting = (e.status === 'waiting')` → 重新評估。只用來判斷「在等人」，**不用** `busy`／`idle` 判斷主對話有沒有在跑（背景 agent 在跑時會一直是 `busy`）。**不因為值相同就略過**：timer 可能已經先從 `$.session.info()` 讀到同一個值，但還沒同步 store；重新評估是冪等的 |
+| `session.compact`（主對話、`next(e)` 回來沒有 `skip`、不是 `precompute`） | 清掉倒數，等下一個請求的 usage |
 | `classic.PostModelSwitch` | 清掉倒數 |
-| `session.end` | 用 `e.sessionId` 刪除自己的項目（盡力而為）；重置模組變數（timer、mute、`lastRequestAt`、`notifiedFor`） |
-| `session.start`（包含 hot reload 之後） | 從 `$.state` 恢復狀態並重排 timer；`$.state` 裡存的 `sessionId` 和目前的 id 不同時丟掉 |
+| `session.end` | **先**作廢目前世代（timer 與進行中的評估）、重置模組變數、`$.ui.status(undefined)`（`/clear` 之後不會有新的 `session.start`），**再**用 `e.sessionId` 盡力刪除自己的項目 |
+| `session.start`（包含 hot reload 之後） | 接手（見「reload 與作廢」）：`$.state` 的值屬於目前這個對話就還原，包含 `turnRunning`；然後重新評估 |
 
 **awaiting 是聯集**：`awaiting = !turnRunning || waiting`。這樣主回合中途跳出對話框（`waiting`），或主回合結束但背景 agent 還在跑（`turnRunning = false`），都算輪到使用者。
+
+`turnRunning` 在 `turn.start`／`turn.complete` 時存進 `$.state`。reload 後**還原存下的值**，不靠 `busy`／`idle` 猜：否則「主回合中對話框在等人時 reload」會在回答後誤唸，「主回合已結束、背景 agent 在跑時 reload」會卡在 wait。只有沒有舊資料時，才保守地把 `busy` 當成主回合在跑。
+
+### reload 與作廢
+
+- **世代編號**：換對話、session 結束、退場時遞增。timer callback 與每次評估都帶著開始時的世代，世代變了就作廢，不改狀態列、不寫 store、不提醒。
+- **擁有者**：每份模組副本有自己的 `instanceId`，寫進 `$.state` 的 `owner`。`session.start` 時新副本接手（條件寫入，把 owner 改成自己）；舊副本下次寫 `$.state` 時發現 owner 不是自己，就**退場**：作廢世代、取消 timer，之後的 hook 都不再處理。
+- **提醒權**：提醒之前，用 `$.state` 的條件寫入（`ifVersion`）記下 `notifiedFor = expiresAt`，寫入成功才唸。新舊副本、或同一副本裡同時發生的兩個評估，只有一個拿得到提醒權。
 
 ### session id 改變
 
@@ -103,8 +111,9 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 
 ### Timer
 
-- 一個 session 只有一支 timer，排在 `expiresAt - soon`，每次重排前先 `cancel()`。不使用每秒更新的 ticker。
-- `/cache-keeper off` 時取消 timer。
+- 一個 session 只有一支 timer，排在下一個邊界（`expiresAt - soon`，或 `expiresAt`），每次重排前先 `cancel()`。不使用每秒更新的 ticker。
+- **提醒關閉時 timer 照樣排**，只是到點不唸：總開關是機器共用的，別的 session 重新打開後，這個 session 下一個邊界到時就會生效。
+- callback 先核對世代；作廢後就不做事。
 
 ## 5. 通知
 
@@ -120,11 +129,16 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 
 - **每個 session 一個 key**：`s:<sessionId>`，絕不把整張表放在同一個 key。
 - 只存事實：`{ sessionId, cwd, lastRequestAt, ttl, awaiting, muted, updatedAt }`。顯示狀態由讀的人自己計算。
-- **寫入時機**：
-  - 狀態轉換時寫（`turn.start`、`turn.complete`、`session.state`、`turn.step` 更新快取時鐘）。
-  - running 期間節流，**每 60 秒最多寫一次**。
+- **寫入時機**：每次評估後，和「最後一次**成功**寫入的項目」比較：
+  - 新對話在**第一個主對話 step** 時才建立項目（`turn.start` 不建立空項目）。
+  - 內容相同就不寫。
+  - 只有快取時鐘前進、而且還在 running 時節流，**每 60 秒最多寫一次**；狀態轉換（awaiting、TTL、mute 改變）一律寫。
   - 一律整筆 upsert。萬一被別的 session 誤刪，下次寫入時會自己補回來。
-- **所有 store 寫入都要 catch**：拿不到 lock 時會 reject。寫入失敗只記 log，下一次寫入時再補上；絕不能讓錯誤從 `turn.step` 的 generator、finally 或 `session.end` 丟出去。
+  - 同一個 session 的寫入**依序執行**（佇列），不會交錯覆蓋。
+- **所有 store 寫入都要 catch**：拿不到 lock 時會 reject。
+  - 背景寫入失敗只記 debug log（`$.ui.log(..., { to: 'debug' })`），**不更新**節流時間，下一次評估就重試。
+  - 設定類指令（`on|off`、`set`）寫入失敗時回報「Not saved」，請使用者重試。
+  - 絕不能讓錯誤從 `turn.step` 的 generator 或 `session.end` 丟出去。
 - **清除改由讀的人做**：`/cache-keeper list` 時用 versioned 讀取，略過並刪除（`delete(key, { ifVersion })`）以下兩種項目：
   - `awaiting` 且 `expiresAt + 1h < now`
   - `updatedAt` 超過 2 小時（crash 的 session）
@@ -190,19 +204,13 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 
 ## 10. 測試（`claude plugin test mods/cache-keeper`）
 
-用虛擬時鐘和 classic 事件測試：
-- 長時間串流的 step：從請求發出時開始算，不是從 Stop
-- idle 時打 slash command 不會改變狀態
-- session id 改變（`/clear`、resume）：刪除舊 key、重置狀態
-- reload 後重排 timer；`$.state` 的 `sessionId` 不符時丟掉
-- 睡眠後 timer 晚到
-- `usage: null`
-- 同時寫入 5m 和 1h；沒有讀寫快取時不倒數
-- running 時不通知；mute 後不通知，下一回合自動解除
-- **進入 soon 範圍之後才轉成 awaiting，會立刻提醒**（例如前景 subagent 跑過了提醒時間，之後才跳出對話框）
-- 同一個 `expiresAt` 只提醒一次；快取被延長後可以再提醒
-- `session.state` 重複收到同一個狀態
-- 主回合結束、背景 agent 還在跑（`busy`）：仍算 awaiting
-- 低於 `minContext`、或 context 還沒有數值時不通知
-- `$.store.set` reject 時不丟出錯誤
-- `list` 會用 `ifVersion` 清掉過期項目和太舊的項目
+用虛擬時鐘、版本化的 store／state 模擬和 classic 事件測試，共 40 個：
+- 基本流程：到期前提醒、長時間串流從請求發出時算、1h TTL、沒用到快取不倒數、`usage: null` 沿用舊值、context 低於門檻只是不唸
+- 輪到誰：running 時不提醒、進入 soon 之後才轉成 awaiting 會立刻提醒、背景 agent `busy` 仍算 awaiting、timer 先讀到 waiting 後同值事件仍同步 store、idle 時打 slash command 不改變狀態、串流中途被 Esc 關掉後 aborted 的 `turn.complete` 解除 wait
+- 只提醒一次：重複事件與重複 `turn.complete` 不再唸、兩個評估同時發生只唸一次、快取延長後可再提醒、mute、已經過期不唸、timer 晚到（筆電睡眠）不唸
+- 開關與設定：off／on、別的 session 重新打開後關著時排的 timer 會生效、set speaker／message、設定寫不進 store 時回報並可重試
+- store：寫入失敗時提醒照常且恢復後補寫、節流規則、session id 改變、session 結束（含刪除失敗）、list 用版本比對清除（含讀取後擁有者剛好更新的情況）
+- reload：還原並重排 timer、別的對話的值不還原、主回合中對話框在等人時 reload、主回合結束且背景 `busy` 時 reload、已提醒過不再唸、舊副本被接手後退場
+- 其他：compact（含 precompute 與被跳過的 compact）、非互動 session 不追蹤
+
+關鍵修正都做過 mutation 檢查：拿掉該修正，對應的測試會失敗。
