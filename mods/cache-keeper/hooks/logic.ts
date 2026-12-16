@@ -260,6 +260,53 @@ export function wakesBeforeExpiry(wakeAt: number | undefined, now: number, expir
   return wakeAt !== undefined && wakeAt + WAKE_GRACE_MS > now && wakeAt <= expires - WAKE_MARGIN_MS
 }
 
+/** 隨對話保存、resume 時還原的快取時鐘（契約裡的 `KeptClock`）。 */
+export type Kept = {
+  sessionId: string
+  lastRequestAt?: number
+  ttl?: Ttl
+  lastTtl?: Ttl
+  context?: number
+  notifiedFor?: number
+  muted?: boolean
+}
+
+function finite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function ttlOf(value: unknown): Ttl | undefined {
+  return value === '5m' || value === '1h' ? value : undefined
+}
+
+/**
+ * 檢查隨對話保存的值能不能用來還原。值存在 transcript 檔裡，檔案可以被改，所以不直接信：
+ * 不是這個對話的回傳 undefined；欄位型別不對的丟掉；
+ * 時鐘要有請求時間和 TTL，而且請求時間不在未來，否則當成沒有時鐘。
+ */
+export function toKept(raw: unknown, sessionId: string, now: number): Kept | undefined {
+  if (typeof raw !== 'object' || raw === null) {
+    return undefined
+  }
+  const value = raw as Record<string, unknown>
+  if (value.sessionId !== sessionId) {
+    return undefined
+  }
+  const lastRequestAt = finite(value.lastRequestAt)
+  const ttl = ttlOf(value.ttl)
+  const hasClock = lastRequestAt !== undefined && ttl !== undefined && lastRequestAt <= now
+
+  return {
+    sessionId,
+    lastRequestAt: hasClock ? lastRequestAt : undefined,
+    ttl: hasClock ? ttl : undefined,
+    lastTtl: ttlOf(value.lastTtl),
+    context: finite(value.context),
+    notifiedFor: hasClock ? finite(value.notifiedFor) : undefined,
+    muted: value.muted === true,
+  }
+}
+
 /** 路徑的最後一段（資料夾名稱）。 */
 export function baseName(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean)

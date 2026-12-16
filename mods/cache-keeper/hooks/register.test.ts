@@ -12,6 +12,7 @@ import {
   formatRemaining,
   shouldPrune,
   statusText,
+  toKept,
   wakesBeforeExpiry,
 } from './logic'
 
@@ -107,6 +108,39 @@ test('statusText：wait 時快取還沒過期就附上到期時刻；沒有快�
   expect(statusText('wait', undefined, 0)).toBe('wait')
 })
 
+test('toKept：只還原這個對話、型別正確、請求時間不在未來的值', async () => {
+  const raw = {
+    sessionId: 'a',
+    lastRequestAt: 100,
+    ttl: '1h',
+    lastTtl: '1h',
+    context: 5,
+    notifiedFor: 3_600_100,
+    muted: true,
+  }
+  expect(toKept(raw, 'a', 200)).toEqual(raw)
+  expect(toKept(raw, 'b', 200)).toBeUndefined()
+  expect(toKept(undefined, 'a', 200)).toBeUndefined()
+  expect(toKept('不是物件', 'a', 200)).toBeUndefined()
+
+  // 請求時間在未來、TTL 不認得、型別不對：當成沒有時鐘（也沒有「提醒過」）
+  for (const broken of [
+    toKept(raw, 'a', 50),
+    toKept({ ...raw, ttl: '2h' }, 'a', 200),
+    toKept({ ...raw, lastRequestAt: '100' }, 'a', 200),
+  ]) {
+    expect(broken?.lastRequestAt).toBeUndefined()
+    expect(broken?.ttl).toBeUndefined()
+    expect(broken?.notifiedFor).toBeUndefined()
+    expect(broken?.lastTtl).toBe('1h')
+  }
+  expect(toKept({ ...raw, context: '很大', muted: 'yes' }, 'a', 200)).toEqual({
+    ...raw,
+    context: undefined,
+    muted: false,
+  })
+})
+
 // ── 掛在引擎上的行為 ──
 
 
@@ -129,6 +163,8 @@ type World = {
   id: string
   /** `$.state` 裡的值 */
   held: Map<string, Stored>
+  /** 每個 `$.state` key 最後一次寫入帶的 `lasts` */
+  lasts: Map<string, string | undefined>
   /** `$.store` 的內容（版本化） */
   store: Map<string, Stored>
   /** 為 true 時 store 的寫入與刪除 reject（拿不到 lock） */
@@ -152,6 +188,7 @@ function world(
     state: { status: 'idle' },
     id: 'session-a',
     held: new Map(),
+    lasts: new Map(),
     store: new Map(Object.entries(stored).map(([k, v]) => [k, { value: v, version: 1 }])),
     failWrites: false,
   }
@@ -197,6 +234,7 @@ function world(
       return { value: { isSet: false, version: current } }
     }
     w.held.set(e.key, { value: e.value, version: current + 1 })
+    w.lasts.set(e.key, e.lasts)
 
     return { value: { isSet: true, version: current + 1 } }
   })
@@ -873,6 +911,180 @@ test('reload：舊副本發現快取時鐘被新副本接手，就退場不唸',
   takeOver(w)
   await clock.advance(240_000)
   expect(w.ran).toEqual([])
+})
+
+// ── resume（隨對話保存的時鐘） ──
+//
+// 這裡測的是 process 啟動後由 session.start 還原的路徑。process 內的 /resume 和 rewind 是引擎
+// 自己發 state.set 把值放回來，測試工具的 `$` 沒有 state，發不出這個事件；那兩條路徑在真實
+// session 驗證（見 spec §10）。
+
+/** 上一個 process 隨對話保存的值：t=0 送出請求、5m TTL。 */
+function keptClock(extra: Record<string, unknown> = {}) {
+  return {
+    sessionId: 'session-a',
+    lastRequestAt: 0,
+    ttl: '5m' as const,
+    lastTtl: '5m' as const,
+    context: 30_000,
+    muted: false,
+    ...extra,
+  }
+}
+
+function kept(w: World): Record<string, unknown> | undefined {
+  return w.held.get('kept')?.value as Record<string, unknown> | undefined
+}
+
+test('快取時鐘隨對話保存：有了時鐘才寫，內容沒變不重寫', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  // 還沒有時鐘：不往 transcript 寫東西
+  expect(kept(w)).toBeUndefined()
+  await step($)
+  await $.turn.complete(TURN)
+  expect(kept(w)).toMatchObject({ sessionId: 'session-a', lastRequestAt: 0, ttl: '5m', muted: false })
+  expect(w.lasts.get('kept')).toBe('transcript')
+
+  // 再存一次但時鐘沒變：不重寫
+  const version = w.held.get('kept')?.version
+  await stop($)
+  expect(w.held.get('kept')?.version).toBe(version)
+
+  // 提醒過也要記下來，resume 之後才不會再唸一次
+  await clock.advance(240_000)
+  expect(w.ran.length).toBe(1)
+  expect(kept(w)?.notifiedFor).toBe(300_000)
+})
+
+test('compact 清掉時鐘，保存的值也跟著清掉', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+  const summary = [{ role: 'user' as const, text: '摘要', toolUses: [] }]
+  on('session.compact', () => ({ messages: summary }))
+
+  await $.session.start(START)
+  await turn($)
+  expect(kept(w)?.lastRequestAt).toBe(0)
+  await $.session.compact({ trigger: 'auto', messages: summary })
+  expect(kept(w)?.sessionId).toBe('session-a')
+  expect(kept(w)?.lastRequestAt).toBeUndefined()
+  expect(kept(w)?.ttl).toBeUndefined()
+})
+
+test('resume：新的 process 用保存的值還原，狀態列和列表馬上有到期時刻，到點照常提醒', async ($, on) => {
+  const clock = mock.clock(on, { now: 100_000 })
+  const w = world(on, clock.sleep)
+  w.held.set('kept', { value: keptClock(), version: 1 })
+
+  await $.session.start(START)
+  expect(w.statuses.at(-1)).toMatch(/^idle → \d\d:\d\d$/)
+  expect(entry(w)?.lastRequestAt).toBe(0)
+  expect(entry(w)?.awaiting).toBe(true)
+
+  await clock.advance(139_999)
+  expect(w.ran).toEqual([])
+  await clock.advance(1)
+  expect(w.ran.map(r => r.stdin)).toEqual(['app 快取剩 60 秒'])
+})
+
+test('resume：已經在快到期的區間，馬上提醒一次；之前提醒過就不再唸', async ($, on) => {
+  const clock = mock.clock(on, { now: 250_000 })
+  const w = world(on, clock.sleep)
+  w.held.set('kept', { value: keptClock(), version: 1 })
+
+  await $.session.start(START)
+  expect(w.statuses.at(-1)).toMatch(/^soon → /)
+  expect(w.ran.map(r => r.stdin)).toEqual(['app 快取剩 50 秒'])
+})
+
+test('resume：離開前已經提醒過這個到期時間，就不再唸', async ($, on) => {
+  const clock = mock.clock(on, { now: 250_000 })
+  const w = world(on, clock.sleep)
+  w.held.set('kept', { value: keptClock({ notifiedFor: 300_000 }), version: 1 })
+
+  await $.session.start(START)
+  expect(w.statuses.at(-1)).toMatch(/^soon → /)
+  await clock.advance(60_000)
+  expect(w.ran).toEqual([])
+})
+
+test('resume：快取已經過期，顯示 expired、不唸', async ($, on) => {
+  const clock = mock.clock(on, { now: 400_000 })
+  const w = world(on, clock.sleep)
+  w.held.set('kept', { value: keptClock(), version: 1 })
+
+  await $.session.start(START)
+  expect(w.statuses.at(-1)).toBe('expired')
+  expect(w.ran).toEqual([])
+})
+
+test('resume：過期超過一小時的對話，狀態列顯示 expired，但不進列表', async ($, on) => {
+  const clock = mock.clock(on, { now: 300_000 + 3_600_000 + 1 })
+  const w = world(on, clock.sleep)
+  w.held.set('kept', { value: keptClock(), version: 1 })
+
+  await $.session.start(START)
+  expect(w.statuses.at(-1)).toBe('expired')
+  expect(entry(w)).toBeUndefined()
+
+  // 下一個請求之後照常進列表
+  await turn($)
+  expect(entry(w)?.lastRequestAt).toBe(300_000 + 3_600_000 + 1)
+})
+
+test('resume：別的對話的值（fork 出來的對話 id 不同）不還原', async ($, on) => {
+  const clock = mock.clock(on, { now: 100_000 })
+  const w = world(on, clock.sleep)
+  w.held.set('kept', { value: keptClock({ sessionId: 'other' }), version: 1 })
+
+  await $.session.start(START)
+  expect(w.statuses.at(-1)).toBeUndefined()
+  expect(entry(w)).toBeUndefined()
+  await clock.advance(240_000)
+  expect(w.ran).toEqual([])
+})
+
+test('resume：請求時間在未來的值（transcript 被改過、或時鐘不對）不還原出時鐘', async ($, on) => {
+  const clock = mock.clock(on, { now: 100_000 })
+  const w = world(on, clock.sleep)
+  w.held.set('kept', { value: keptClock({ lastRequestAt: 900_000 }), version: 1 })
+
+  await $.session.start(START)
+  expect(w.statuses.at(-1)).toBeUndefined()
+  await clock.advance(1_200_000)
+  expect(w.ran).toEqual([])
+})
+
+test('resume：非互動 session（-p、SDK）不還原', async ($, on) => {
+  const clock = mock.clock(on, { now: 100_000 })
+  const w = world(on, clock.sleep)
+  w.held.set('kept', { value: keptClock(), version: 1 })
+
+  await $.session.start({ ...START, isInteractive: false })
+  await clock.advance(240_000)
+  expect(w.statuses).toEqual([])
+  expect(w.ran).toEqual([])
+  expect([...w.store.keys()]).toEqual([])
+})
+
+test('reload（同一個 process）：以 $.state 的時鐘為準，不用隨對話保存的舊值', async ($, on) => {
+  const clock = mock.clock(on, { now: 30_000 })
+  const w = world(on, clock.sleep)
+  w.held.set('clock', savedClock({ turnRunning: false, lastRequestAt: 20_000 }))
+  w.held.set('kept', { value: keptClock(), version: 1 })
+
+  await $.session.start(START)
+  // 20 + 300 - 60 = 260 秒才提醒（保存的舊值會是 240 秒）
+  await clock.advance(229_999)
+  expect(w.ran).toEqual([])
+  await clock.advance(1)
+  expect(w.ran.length).toBe(1)
+  // 接手之後把目前的時鐘寫回去
+  expect(kept(w)?.lastRequestAt).toBe(20_000)
 })
 
 // ── 背景工作與排程 ──

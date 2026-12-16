@@ -23,6 +23,7 @@ Requires Claude Code **2.1.348** or later.
 - **Your turn.** The turn ended, or a dialog is waiting for you: a permission prompt, a question from Claude, a plan to approve. While Claude is working, there is no reminder, since there is nothing for you to do yet.
 - **When it reminds you.** 60 seconds before a 5-minute cache expires, 5 minutes before a 1-hour one. Once for each expiry time. If Claude was still working when that time came, and it becomes your turn before the cache expires, the reminder comes right then.
 - **Background work and schedules.** When the turn ends, Claude Code says what will wake the session later. If a schedule (`/loop`, `CronCreate`, `ScheduleWakeup`) will start a turn before the cache expires, there is no reminder: that turn keeps the cache warm, and the status line shows when it wakes. When a background agent or shell is still running, you are reminded all the same, since nobody knows when it will finish, and the reminder says so.
+- **Leaving and coming back.** The mod keeps this conversation's cache clock with the conversation (one small record a turn in the transcript: times and the TTL, nothing else). When you resume the same conversation (`claude --continue`, `--resume`, `/resume`, `/restart`), the status line and the list are back at once, and the reminder still comes before the cache expires; one you already heard is not repeated. After `/clear` it is a new conversation and starts from nothing.
 - **Which sessions.** Interactive sessions only (not `-p` or the SDK). The spoken reminder also waits until the context is at least 20,000 tokens, since a small context is cheap to write again; the list and the status line show smaller sessions all the same.
 
 ## Commands
@@ -57,15 +58,16 @@ This session's state and the time its cache expires:
 | `soon → 10:42` | Your turn, and the cache is about to expire |
 | `idle → 10:42 · wake 10:40` | A schedule will start a turn at 10:40, before the cache expires: no reminder |
 | `expired` | The cache has expired |
-| (nothing) | Your turn, but no cache yet; or reminders are off |
+| (nothing) | No cache yet (a new conversation, after `/clear`, or after compaction until the next request); or reminders are off |
 
-It shows the expiry time instead of a countdown, so it changes only when the state does.
+It shows the expiry time instead of a countdown, so it changes only when the state does or a new request is sent.
 
 ## Known limits
 
 - **The expiry time is an upper bound.** Switching model, changing effort, turning on fast mode, a change to MCP servers or plugins, and compaction all make the next request miss the cache earlier.
 - **A reminder may come early.** Background requests that read the same prompt (such as prompt suggestions) may have kept the cache warm, but a mod cannot see them.
 - **When a schedule wakes the session** is read from a field Claude Code 2.1.348 sends but does not document (`next_fire_at`). If a later version drops it, schedules are ignored and you are reminded as usual. A schedule that has not started a turn within a minute of its time no longer holds the reminder back.
+- **What a resume cannot bring back.** A conversation left by a version before 0.3.0 has no clock kept, and a conversation forked with `--fork-session` is not restored either: both show nothing until the next request. And when the process is killed in the middle of a turn (a crash, a closed terminal), what comes back is the clock as the previous turn left it, so the expiry time shown is on the early side.
 - **Development and installed copies keep separate settings.** A copy loaded with `--plugin-dir` and one installed from the marketplace have separate stores, and their lists don't see each other.
 - **With saymend-voice.** While saymend-voice is dictating, the reminder's voice may be taken as your speech.
 

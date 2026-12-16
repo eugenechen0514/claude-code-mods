@@ -83,6 +83,23 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 - **擁有者**：每份模組副本有自己的 `instanceId`，寫進 `$.state` 的 `owner`。`session.start` 時新副本接手（條件寫入，把 owner 改成自己）；舊副本下次寫 `$.state` 時發現 owner 不是自己，就**退場**：作廢世代、取消 timer，之後的 hook 都不再處理。
 - **提醒權**：提醒之前，用 `$.state` 的條件寫入（`ifVersion`）記下 `notifiedFor = expiresAt`，寫入成功才唸。新舊副本、或同一副本裡同時發生的兩個評估，只有一個拿得到提醒權。
 
+### resume 之後還原（0.3.0）
+
+`$.state` 的值預設只活在這個 process：hot reload 後還在，但離開再 resume 就沒了（實測：`--continue` 之後狀態列空白、列表沒有這個 session，快取其實還有效卻不會提醒）。所以時鐘另外存一份**隨對話保存**的值：
+
+- **兩個 key**：
+  - `clock`（原有）：只在 process 內有效，帶 `owner` 與 `turnRunning`，負責 hot reload 接手與提醒權。
+  - `kept`（新增）：`$.state.set(KEPT, value, { lasts: 'transcript' })`，只放 `sessionId`、`lastRequestAt`、`ttl`、`lastTtl`、`context`、`notifiedFor`、`muted`。引擎每回合把它寫進 transcript 一次，resume／compact 會帶著，`/clear` 不帶。
+  - 分開的原因：`kept` 會被引擎在 resume、rewind 時放回舊值；如果 `owner` 也在裡面，舊 process 的 `owner` 回來會讓現在的副本誤以為被接手而退場。
+- **什麼時候寫**：每次 `clock` 條件寫入成功之後。還沒有時鐘、也沒存過就不寫（新對話在第一個 step 前不往 transcript 寫東西）；內容沒變不寫；時鐘被清掉（compact、換 model）時**要寫**，否則 resume 會還原出舊時鐘。
+- **什麼時候還原**（`adopt`）：`clock` 不是這個對話的，而 `kept` 是 → 用 `kept` 還原，`seenStep = true`，主回合是否在跑看引擎的 `busy`。排程與背景工作不會跨 process 留下來，不還原。
+  - process 啟動（`--continue`、`--resume`、`/restart`）：引擎在 `session.start` **之前**把值放回 `$.state`，`session.start` 時還原。
+  - process 內的 `/resume`：`session.end(reason: 'resume')` 之後引擎用 `state.set`（`next.origin.plugin === 'engine'`）把新對話的值放回來，**沒有 `session.start`**；所以掛 `state.set` hook，在還沒有追蹤中的對話時接手。`session.start` 還沒跑過（不知道是不是互動 session）就不接手。
+  - rewind：引擎放回舊值，但進行中的時鐘不變；只記下「`$.state` 裡現在是舊值」，下一次存檔把目前的值寫回去。
+- **不直接信保存的值**（`toKept`）：transcript 檔可以被改。`sessionId` 不是目前的對話（例如 `--fork-session`）不還原；欄位型別不對的丟掉；請求時間在未來、或沒有成對的 TTL，當成沒有時鐘。值裡只有時間與 TTL，沒有任何授權或機密。
+- **還原之後**：照一般規則評估。還沒過期 → 狀態列和列表馬上出現，到點提醒；已在 soon 區間且沒提醒過 → 馬上提醒一次；已過期 → `expired`、不唸；過期超過一小時 → 狀態列 `expired`，但不寫進列表（列表一讀就會清掉）。
+- **限制**：回合跑到一半 process 被強制結束，還原的是上一回合結束時的時鐘（實測：`kill -9` 後還原出前一回合的到期時刻；偏早，不會把失效的快取當成有效）。正常離開（含閒置時才寫入的 `notifiedFor`）都會存到。0.3.0 之前留下的對話沒有 `kept`。
+
 ### 背景工作與排程（PR #5）
 
 `classic.Stop`（主對話，`agent_id` 為空）在主回合結束時觸發，帶兩個欄位（spike 實測，2.1.348）：
@@ -215,19 +232,23 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 - 到期時間是上界：換 model、compact 等動作會讓快取提早失效。
 - 提醒可能偏早：背景請求可能已經延長了快取，但 mod 看不到。
 - 排程叫醒時間來自沒寫進文件的 `next_fire_at`；拿掉後退回照常提醒。
+- resume 之後還原不了的情況：0.3.0 之前留下的對話、`--fork-session`；process 在回合中途被強制結束時，還原的到期時間偏早。
 - 用 `--plugin-dir` 開發載入的版本和從 marketplace 安裝的版本，store 是分開的。
 - saymend-voice 在聽寫時，`say` 的聲音會被當成使用者在說話（`mods/saymend-voice/hooks/register.ts:19-20`）。
 
 ## 10. 測試（`claude plugin test mods/cache-keeper`）
 
-用虛擬時鐘、版本化的 store／state 模擬和 classic 事件測試，共 55 個：
+用虛擬時鐘、版本化的 store／state 模擬和 classic 事件測試，共 67 個：
 - 基本流程：到期前提醒、長時間串流從請求發出時算、1h TTL、沒用到快取不倒數、`usage: null` 沿用舊值、context 低於門檻只是不唸
 - 輪到誰：running 時狀態列顯示到期時刻（每個請求更新，過期後只剩 wait）、running 時不提醒、進入 soon 之後才轉成 awaiting 會立刻提醒、背景 agent `busy` 仍算 awaiting、timer 先讀到 waiting 後同值事件仍同步 store、idle 時打 slash command 不改變狀態、串流中途被 Esc 關掉後 aborted 的 `turn.complete` 解除 wait
 - 只提醒一次：重複事件與重複 `turn.complete` 不再唸、兩個評估同時發生只唸一次、快取延長後可再提醒、mute、已經過期不唸、timer 晚到（筆電睡眠）不唸
 - 開關與設定：off／on、別的 session 重新打開後關著時排的 timer 會生效、set speaker／message、設定寫不進 store 時回報並可重試
 - store：寫入失敗時提醒照常且恢復後補寫、節流規則、session id 改變、session 結束（含刪除失敗）、list 用版本比對清除（含讀取後擁有者剛好更新的情況）
 - reload：還原並重排 timer、別的對話的值不還原、主回合中對話框在等人時 reload、主回合結束且背景 `busy` 時 reload、已提醒過不再唸、舊副本被接手後退場
+- resume：時鐘隨對話保存（有時鐘才寫、內容沒變不重寫、提醒過也記下、compact 後跟著清掉）；新 process 用保存的值還原（狀態列與列表馬上出現、到點提醒、已在 soon 馬上提醒一次、提醒過不再唸、已過期顯示 expired、過期超過一小時不進列表）；別的對話或未來時間的值不還原；非互動 session 不還原；hot reload 仍以 `clock` 為準
 - 背景工作與排程：到期前叫醒不唸、到期後才叫醒照常提醒、沒有 `next_fire_at` 照常提醒、排程觸發那一刻（turn.start 未到）不唸、寬限期過後照常提醒、叫醒的回合結束後照常提醒、新回合清掉排程、背景工作的提醒文字、reload 還原、subagent 的 Stop 不算
 - 其他：compact（含 precompute 與被跳過的 compact）、非互動 session 不追蹤
 
 關鍵修正都做過 mutation 檢查：拿掉該修正，對應的測試會失敗。
+
+**只能在真實 session 驗證的路徑**：測試工具的 `$` 沒有 `state`，發不出「引擎把保存的值放回來」的 `state.set`。process 內 `/resume` 的接手已在真實 session 驗證（2026-12-16：`--continue` 與 `/restart` 後馬上還原、`/clear` 清空、`/resume` 回到前一個對話馬上顯示它的到期時刻、離開前提醒過的不重唸、`kill -9` 後還原出前一回合的時鐘）；rewind 那條路徑只有程式上的保護，沒有實測。
