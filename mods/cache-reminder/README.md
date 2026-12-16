@@ -30,6 +30,17 @@ claude plugin install cache-reminder --marketplace eugenechen0514/claude-code-mo
 - Settings (`set speaker`, `set message` and the rest) do not carry over: set them again.
 - The first resume or `/restart` after the switch shows an empty status line once: a clock kept under the old name cannot be read.
 
+## Why a reminder
+
+Writing the cache again after it expires costs far more than reading it (multipliers of the base input price, from the [official pricing](https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching)):
+
+| | Write again after expiry | Hit |
+| --- | ---: | ---: |
+| 5-minute cache | 1.25x | 0.1x (0.05x on Opus 5.5 and Sonnet 5.5) |
+| 1-hour cache | 2x | The same |
+
+Writing the same context once again costs about as much as 12.5 to 40 hits. With Opus 5.5, a 200k-token context and a 1-hour cache, a hit costs about $0.04 and writing it again about $1.60. The larger the context, the larger the gap, which is why there is no reminder while the context is under 20,000 tokens.
+
 ## How it works
 
 - **When the clock starts.** The cache's lifetime counts from when each request of the main conversation was sent, not from when the reply ended. A request that reads the cache restarts it.

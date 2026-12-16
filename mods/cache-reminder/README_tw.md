@@ -30,6 +30,17 @@ claude plugin install cache-reminder --marketplace eugenechen0514/claude-code-mo
 - 設定（`set speaker`、`set message` 等）不會帶過來，要重新設定。
 - 換裝後第一次 resume 或 `/restart`，狀態列會空白一次：用舊名字存下的時鐘讀不到。
 
+## 為什麼要提醒
+
+快取失效後重新寫入，和直接命中快取，價差很大（相對於一般 input 價格的倍率，見[官方定價](https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching)）：
+
+| | 失效後重新寫入 | 命中 |
+| --- | ---: | ---: |
+| 5 分鐘快取 | 1.25x | 0.1x（Opus 5.5、Sonnet 5.5 為 0.05x） |
+| 1 小時快取 | 2x | 同上 |
+
+同一段 context 重新寫入一次，大約等於命中 12.5～40 次。以 Opus 5.5、200k tokens 的 context、1 小時快取為例：命中約 $0.04，重新寫入約 $1.60。context 越大，差距越大，所以 context 小於 20,000 tokens 時不會提醒。
+
 ## 運作方式
 
 - **從什麼時候開始算**：快取的壽命從主對話每次請求「發出」時開始算，不是從回覆結束算。有請求讀到快取，就會重新計時。
