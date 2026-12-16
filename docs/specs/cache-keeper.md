@@ -83,6 +83,21 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 - **擁有者**：每份模組副本有自己的 `instanceId`，寫進 `$.state` 的 `owner`。`session.start` 時新副本接手（條件寫入，把 owner 改成自己）；舊副本下次寫 `$.state` 時發現 owner 不是自己，就**退場**：作廢世代、取消 timer，之後的 hook 都不再處理。
 - **提醒權**：提醒之前，用 `$.state` 的條件寫入（`ifVersion`）記下 `notifiedFor = expiresAt`，寫入成功才唸。新舊副本、或同一副本裡同時發生的兩個評估，只有一個拿得到提醒權。
 
+### 背景工作與排程（PR #5）
+
+`classic.Stop`（主對話，`agent_id` 為空）在主回合結束時觸發，帶兩個欄位（spike 實測，2.1.348）：
+
+- `background_tasks`：還在跑的背景工作（subagent、shell、monitor、workflow）。它們結束時引擎會開一個新的主回合，延長快取；但**何時結束無法預測**。
+- `session_crons`：之後會叫醒 session 的排程（`/loop`、`CronCreate`、`ScheduleWakeup`）。實際資料多一個**型別檔沒寫的 `next_fire_at`**（epoch 毫秒），排程觸發時也會開新的主回合。
+
+規則：
+
+- 記下 `nextWakeAt = min(next_fire_at)` 與背景工作數量，存進 `$.state`；`turn.start` 時清掉（被 Esc 中斷的回合可能沒有 Stop）。
+- **排程會在到期前叫醒**（`nextWakeAt ≤ expiresAt - 5 秒`）→ 不提醒，狀態列附上 `· wake HH:MM`。
+- **寬限期**：排程觸發時，引擎的狀態事件會比 `turn.start` 先到（真實 session 實測抓到的多唸一次）。排程時間過後 60 秒內仍算「正在叫醒」；超過還沒有新回合（例如排程被取消）就照樣提醒，並在寬限期結束時排一支 timer 重新評估。
+- 沒有 `next_fire_at`（之後版本拿掉）→ 不考慮排程，退回照常提醒。
+- **背景工作還在跑** → 照樣提醒，`{background}` 變數展開成「，背景工作還在跑」（預設訊息含這個變數）。
+
 ### session id 改變
 
 不逐一列舉事件。規則只有一條：每次寫入 store 前都用當下的 `$.session.id()` 算 key；和上次寫入用的 id 不同，就刪掉舊 key 並重置模組變數。新 id 的項目在第一個 `turn.step` 時建立。
@@ -198,19 +213,20 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 - 最低版本 Claude Code 2.1.348。
 - 到期時間是上界：換 model、compact 等動作會讓快取提早失效。
 - 提醒可能偏早：背景請求可能已經延長了快取，但 mod 看不到。
-- 主回合結束、但還有背景工作或 `/loop` 會自己醒來時，仍然會提醒。
+- 排程叫醒時間來自沒寫進文件的 `next_fire_at`；拿掉後退回照常提醒。
 - 用 `--plugin-dir` 開發載入的版本和從 marketplace 安裝的版本，store 是分開的。
 - saymend-voice 在聽寫時，`say` 的聲音會被當成使用者在說話（`mods/saymend-voice/hooks/register.ts:19-20`）。
 
 ## 10. 測試（`claude plugin test mods/cache-keeper`）
 
-用虛擬時鐘、版本化的 store／state 模擬和 classic 事件測試，共 40 個：
+用虛擬時鐘、版本化的 store／state 模擬和 classic 事件測試，共 53 個：
 - 基本流程：到期前提醒、長時間串流從請求發出時算、1h TTL、沒用到快取不倒數、`usage: null` 沿用舊值、context 低於門檻只是不唸
 - 輪到誰：running 時不提醒、進入 soon 之後才轉成 awaiting 會立刻提醒、背景 agent `busy` 仍算 awaiting、timer 先讀到 waiting 後同值事件仍同步 store、idle 時打 slash command 不改變狀態、串流中途被 Esc 關掉後 aborted 的 `turn.complete` 解除 wait
 - 只提醒一次：重複事件與重複 `turn.complete` 不再唸、兩個評估同時發生只唸一次、快取延長後可再提醒、mute、已經過期不唸、timer 晚到（筆電睡眠）不唸
 - 開關與設定：off／on、別的 session 重新打開後關著時排的 timer 會生效、set speaker／message、設定寫不進 store 時回報並可重試
 - store：寫入失敗時提醒照常且恢復後補寫、節流規則、session id 改變、session 結束（含刪除失敗）、list 用版本比對清除（含讀取後擁有者剛好更新的情況）
 - reload：還原並重排 timer、別的對話的值不還原、主回合中對話框在等人時 reload、主回合結束且背景 `busy` 時 reload、已提醒過不再唸、舊副本被接手後退場
+- 背景工作與排程：到期前叫醒不唸、到期後才叫醒照常提醒、沒有 `next_fire_at` 照常提醒、排程觸發那一刻（turn.start 未到）不唸、寬限期過後照常提醒、叫醒的回合結束後照常提醒、新回合清掉排程、背景工作的提醒文字、reload 還原、subagent 的 Stop 不算
 - 其他：compact（含 precompute 與被跳過的 compact）、非互動 session 不追蹤
 
 關鍵修正都做過 mutation 檢查：拿掉該修正，對應的測試會失敗。

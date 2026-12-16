@@ -7,9 +7,12 @@ import {
   DEFAULT_SETTINGS,
   decideTtl,
   displayState,
+  earliestWake,
   expand,
   formatRemaining,
   shouldPrune,
+  statusText,
+  wakesBeforeExpiry,
 } from './logic'
 
 // ── 純函式 ──
@@ -76,6 +79,26 @@ test('formatRemaining 與 expand', async () => {
   expect(expand('{project} 快取剩 {remaining}{x}', { project: 'app', remaining: '60 秒' })).toBe(
     'app 快取剩 60 秒{x}',
   )
+})
+
+test('earliestWake：取最早的 next_fire_at；沒有這個欄位就是 undefined', async () => {
+  expect(earliestWake([{ next_fire_at: 300 }, { next_fire_at: 100 }, { schedule: '* * * * *' }])).toBe(100)
+  expect(earliestWake([{ schedule: '57 11 16 12 *' }])).toBeUndefined()
+  expect(earliestWake(undefined)).toBeUndefined()
+  expect(earliestWake([null, { next_fire_at: 'soon' }])).toBeUndefined()
+})
+
+test('wakesBeforeExpiry：到期前 5 秒以前；排程時間過後 1 分鐘內仍算', async () => {
+  expect(wakesBeforeExpiry(200_000, 100_000, 300_000)).toBe(true)
+  expect(wakesBeforeExpiry(296_000, 100_000, 300_000)).toBe(false)
+  expect(wakesBeforeExpiry(50_000, 100_000, 300_000)).toBe(true)
+  expect(wakesBeforeExpiry(40_000, 100_000, 300_000)).toBe(false)
+  expect(wakesBeforeExpiry(undefined, 100_000, 300_000)).toBe(false)
+})
+
+test('statusText：有排程時附上 wake 時刻', async () => {
+  expect(statusText('idle', 300_000, 200_000)).toMatch(/^idle → \d\d:\d\d · wake \d\d:\d\d$/)
+  expect(statusText('wait', 300_000, 200_000)).toBe('wait')
 })
 
 // ── 掛在引擎上的行為 ──
@@ -197,6 +220,7 @@ function world(
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('session.state', (_, e) => ({ status: e.status }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('classic.Stop', () => ({}))
   on('turn.step', async function* (_, e) {
     if (w.stepMs > 0) {
       await sleep(w.stepMs)
@@ -816,6 +840,155 @@ test('reload：舊副本發現快取時鐘被新副本接手，就退場不唸',
   takeOver(w)
   await clock.advance(240_000)
   expect(w.ran).toEqual([])
+})
+
+// ── 背景工作與排程 ──
+
+/** 主回合結束時引擎送出的 classic.Stop。 */
+function stop(
+  $: Engine,
+  extra: { background_tasks?: unknown[]; session_crons?: unknown[] } = {},
+): Promise<unknown> {
+  return $.classic.Stop({
+    stop_hook_active: false,
+    background_tasks: [],
+    session_crons: [],
+    ...extra,
+  } as never)
+}
+
+const CRON = { id: 'c1', schedule: '3 0 1 1 *', recurring: false, prompt: '排程測試' }
+
+test('排程會在到期前叫醒 session：不唸，狀態列顯示 wake 時刻', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+
+  await $.session.start(START)
+  await turn($)
+  await stop($, { session_crons: [{ ...CRON, next_fire_at: 270_000 }] })
+  expect(w.statuses.at(-1)).toMatch(/^idle → \d\d:\d\d · wake /)
+
+  await clock.advance(240_000)
+  expect(w.ran).toEqual([])
+  expect(w.statuses.at(-1)).toMatch(/^soon → .* · wake /)
+})
+
+test('排程觸發的那一刻（turn.start 還沒到）不唸', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+
+  await $.session.start(START)
+  await turn($)
+  await stop($, { session_crons: [{ ...CRON, next_fire_at: 270_000 }] })
+  await clock.advance(270_000)
+  // 引擎先送出狀態事件，turn.start 稍後才到
+  await $.session.state({ status: 'busy' })
+  expect(w.ran).toEqual([])
+})
+
+test('排程時間過了一分鐘還沒有新回合（排程被取消）：照樣提醒', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+
+  await $.session.start(START)
+  await turn($)
+  await stop($, { session_crons: [{ ...CRON, next_fire_at: 200_000 }] })
+  await clock.advance(259_999)
+  expect(w.ran).toEqual([])
+  await clock.advance(1)
+  expect(w.ran.map(r => r.stdin)).toEqual(['app 快取剩 40 秒'])
+})
+
+test('排程在到期之後才觸發：照樣提醒', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+
+  await $.session.start(START)
+  await turn($)
+  await stop($, { session_crons: [{ ...CRON, next_fire_at: 600_000 }] })
+  await clock.advance(240_000)
+  expect(w.ran.length).toBe(1)
+})
+
+test('排程沒有 next_fire_at（舊版或欄位被拿掉）：照樣提醒', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+
+  await $.session.start(START)
+  await turn($)
+  await stop($, { session_crons: [CRON] })
+  await clock.advance(240_000)
+  expect(w.ran.length).toBe(1)
+})
+
+test('排程叫醒的回合結束後，下一輪照常提醒', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+
+  await $.session.start(START)
+  await turn($)
+  await stop($, { session_crons: [{ ...CRON, next_fire_at: 100_000 }] })
+  await clock.advance(100_000)
+  // 排程觸發：一個新回合，結束時已經沒有排程
+  await turn($)
+  await stop($)
+  await clock.advance(239_999)
+  expect(w.ran).toEqual([])
+  await clock.advance(1)
+  expect(w.ran.length).toBe(1)
+})
+
+test('新回合開始就清掉排程（被 Esc 中斷的回合可能沒有 Stop）', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+
+  await $.session.start(START)
+  await turn($)
+  await stop($, { session_crons: [{ ...CRON, next_fire_at: 280_000 }] })
+  // 使用者回話，回合被中斷，沒有 Stop；舊的排程資訊不能再擋住提醒（新的到期時間是 310s）
+  await clock.advance(10_000)
+  await $.turn.start({ text: '算了', turnId: 't2' })
+  await step($)
+  await $.turn.complete({ ...TURN, turnId: 't2', reason: 'aborted', isAborted: true })
+  await clock.advance(240_000)
+  expect(w.ran.length).toBe(1)
+})
+
+test('背景工作還在跑：照樣提醒，並在提醒裡說明', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+  const task = { id: 'a1', type: 'subagent', status: 'running', description: '跑測試' }
+
+  await $.session.start(START)
+  await turn($)
+  await stop($, { background_tasks: [task] })
+  await clock.advance(240_000)
+  expect(w.ran.map(r => r.stdin)).toEqual(['app 快取剩 60 秒，背景工作還在跑'])
+})
+
+test('reload 後還原排程時間', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+  w.held.set('clock', savedClock({ turnRunning: false, nextWakeAt: 270_000 }))
+
+  await $.session.start(START)
+  await clock.advance(240_000)
+  expect(w.ran).toEqual([])
+})
+
+test('subagent 的 Stop 不算', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+
+  await $.session.start(START)
+  await turn($)
+  await $.classic.Stop({
+    stop_hook_active: false,
+    agent_id: 'sub-1',
+    session_crons: [{ ...CRON, next_fire_at: 270_000 }],
+  } as never)
+  await clock.advance(240_000)
+  expect(w.ran.length).toBe(1)
 })
 
 // ── 其他 ──

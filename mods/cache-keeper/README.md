@@ -22,6 +22,7 @@ Requires Claude Code **2.1.348** or later.
 - **5 minutes or 1 hour.** The mod reads each request's usage to tell. On a Claude subscription, the main conversation usually gets 1 hour; with an API key, or once a subscription draws on usage credits, it gets 5 minutes. When a request writes both, the shorter one counts.
 - **Your turn.** The turn ended, or a dialog is waiting for you: a permission prompt, a question from Claude, a plan to approve. While Claude is working, there is no reminder, since there is nothing for you to do yet.
 - **When it reminds you.** 60 seconds before a 5-minute cache expires, 5 minutes before a 1-hour one. Once for each expiry time. If Claude was still working when that time came, and it becomes your turn before the cache expires, the reminder comes right then.
+- **Background work and schedules.** When the turn ends, Claude Code says what will wake the session later. If a schedule (`/loop`, `CronCreate`, `ScheduleWakeup`) will start a turn before the cache expires, there is no reminder: that turn keeps the cache warm, and the status line shows when it wakes. When a background agent or shell is still running, you are reminded all the same, since nobody knows when it will finish, and the reminder says so.
 - **Which sessions.** Interactive sessions only (not `-p` or the SDK). The spoken reminder also waits until the context is at least 20,000 tokens, since a small context is cheap to write again; the list and the status line show smaller sessions all the same.
 
 ## Commands
@@ -33,12 +34,12 @@ Requires Claude Code **2.1.348** or later.
 | `/cache-keeper test` | Play the reminder now with the current settings |
 | `/cache-keeper mute` | No reminder for this session until Claude's next turn starts (usually your next message) |
 | `/cache-keeper set speaker <argv…>` | The command that reads the message from its stdin (default `say -r 180`) |
-| `/cache-keeper set message <text>` | What to say (default `{project} 快取剩 {remaining}`) |
+| `/cache-keeper set message <text>` | What to say (default `{project} 快取剩 {remaining}{background}`) |
 | `/cache-keeper set soon5m <sec>` | How long before a 5-minute cache expires to remind you (default 60) |
 | `/cache-keeper set soon1h <sec>` | How long before a 1-hour cache expires to remind you (default 300) |
 | `/cache-keeper set minContext <tokens>` | Skip sessions whose context is smaller (default 20000) |
 
-Variables in the message: `{project}` (the folder name of the session's directory), `{session}` (the first 8 characters of the session id), `{remaining}` (such as `60 秒` or `5 分鐘`), `{ttl}` (`5m` or `1h`).
+Variables in the message: `{project}` (the folder name of the session's directory), `{session}` (the first 8 characters of the session id), `{remaining}` (such as `60 秒` or `5 分鐘`), `{ttl}` (`5m` or `1h`), `{background}` (`，背景工作還在跑` while background work is running, otherwise empty).
 
 The speaker is split on spaces and quotes are not supported. The message goes to its stdin, so any command that reads stdin works, such as `say -v Meijia`.
 
@@ -53,6 +54,7 @@ This session's state and the time its cache expires:
 | `wait` | Claude is working |
 | `idle → 10:42` | Your turn; the cache expires at 10:42 |
 | `soon → 10:42` | Your turn, and the cache is about to expire |
+| `idle → 10:42 · wake 10:40` | A schedule will start a turn at 10:40, before the cache expires: no reminder |
 | `expired` | The cache has expired |
 | (nothing) | Your turn, but no cache yet; or reminders are off |
 
@@ -62,7 +64,7 @@ It shows the expiry time instead of a countdown, so it changes only when the sta
 
 - **The expiry time is an upper bound.** Switching model, changing effort, turning on fast mode, a change to MCP servers or plugins, and compaction all make the next request miss the cache earlier.
 - **A reminder may come early.** Background requests that read the same prompt (such as prompt suggestions) may have kept the cache warm, but a mod cannot see them.
-- **Background work.** When the turn has ended but a background agent or `/loop` will wake Claude later, the mod still counts it as your turn and reminds you.
+- **When a schedule wakes the session** is read from a field Claude Code 2.1.348 sends but does not document (`next_fire_at`). If a later version drops it, schedules are ignored and you are reminded as usual. A schedule that has not started a turn within a minute of its time no longer holds the reminder back.
 - **Development and installed copies keep separate settings.** A copy loaded with `--plugin-dir` and one installed from the marketplace have separate stores, and their lists don't see each other.
 - **With saymend-voice.** While saymend-voice is dictating, the reminder's voice may be taken as your speech.
 

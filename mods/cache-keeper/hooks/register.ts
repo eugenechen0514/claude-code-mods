@@ -11,6 +11,7 @@ import {
   contextTokens,
   decideTtl,
   displayState,
+  earliestWake,
   entryKey,
   expand,
   expiresAt,
@@ -21,6 +22,8 @@ import {
   soonMs,
   statusText,
   toSettings,
+  WAKE_GRACE_MS,
+  wakesBeforeExpiry,
 } from './logic'
 
 /** 這個 session 的快取時鐘（$.state）。 */
@@ -46,7 +49,7 @@ const USAGE = [
   '  /cache-keeper mute                 no reminder for this session until your next message',
   'Settings (shared by every session on this machine)',
   '  /cache-keeper set speaker <argv…>  command that reads the message from stdin (default: say -r 180)',
-  '  /cache-keeper set message <text>   what to say; {project} {session} {remaining} {ttl} (default: {project} 快取剩 {remaining})',
+  '  /cache-keeper set message <text>   what to say; {project} {session} {remaining} {ttl} {background} (default: {project} 快取剩 {remaining}{background})',
   '  /cache-keeper set soon5m <sec>     remind this long before a 5-minute cache expires (default 60)',
   '  /cache-keeper set soon1h <sec>     remind this long before a 1-hour cache expires (default 300)',
   '  /cache-keeper set minContext <n>   skip sessions whose context is under n tokens (default 20000)',
@@ -83,6 +86,10 @@ let lastTtl: Ttl | undefined
 let context: number | undefined
 let notifiedFor: number | undefined
 let muted = false
+/** 主回合結束時（classic.Stop），最早會叫醒這個 session 的排程時間 */
+let nextWakeAt: number | undefined
+/** 主回合結束時還在跑的背景工作數量 */
+let backgroundCount = 0
 let timer: Timer | undefined
 /** 最後一次成功寫進 store 的項目 */
 let published: Entry | undefined
@@ -115,6 +122,8 @@ function resetConversation(): void {
   context = undefined
   notifiedFor = undefined
   muted = false
+  nextWakeAt = undefined
+  backgroundCount = 0
   published = undefined
   lastWriteAt = 0
 }
@@ -202,6 +211,8 @@ function snapshot(id: string): ClockState {
     context,
     notifiedFor,
     muted,
+    nextWakeAt,
+    background: backgroundCount,
   }
 }
 
@@ -260,6 +271,8 @@ async function adopt($: EngineInterface): Promise<void> {
       context = value.context
       notifiedFor = value.notifiedFor
       muted = value.muted === true
+      nextWakeAt = value.nextWakeAt
+      backgroundCount = value.background ?? 0
     }
     const state = (await $.session.info()).state
     waiting = state?.status === 'waiting'
@@ -322,14 +335,15 @@ async function publish($: EngineInterface): Promise<void> {
   }).catch(err => debug($, `write ${id}: ${String(err)}`))
 }
 
-/** 排下一個邊界（進入 soon，或到期）的 timer。一個 session 只有一支。 */
-function schedule($: EngineInterface, now: number, expires: number, soonAt: number): void {
+/** 排下一個邊界（進入 soon、到期、排程的寬限期結束）的 timer。一個 session 只有一支。 */
+function schedule($: EngineInterface, now: number, boundaries: number[]): void {
   timer?.cancel()
   timer = undefined
-  const nextAt = now < soonAt ? soonAt : now < expires ? expires : undefined
-  if (nextAt === undefined) {
+  const upcoming = boundaries.filter(at => at > now)
+  if (upcoming.length === 0) {
     return
   }
+  const nextAt = Math.min(...upcoming)
   const gen = generation
   timer = $.clock.after(nextAt - now, () => {
     if (gen === generation && !retired) {
@@ -365,9 +379,19 @@ async function evaluate($: EngineInterface): Promise<void> {
   const clock = { lastRequestAt, ttl, awaiting: isAwaiting() }
   const expires = expiresAt(clock)
   const state = displayState(clock, now, settings)
-  setStatus($, settings.enabled ? statusText(state, expires) : undefined)
+  // 排程會在到期前叫醒這個 session：叫醒的回合會延長快取，不必提醒
+  const wakesFirst = expires !== undefined && wakesBeforeExpiry(nextWakeAt, now, expires)
+  setStatus(
+    $,
+    settings.enabled ? statusText(state, expires, wakesFirst ? nextWakeAt : undefined) : undefined,
+  )
   if (expires !== undefined && ttl !== undefined) {
-    schedule($, now, expires, expires - soonMs(ttl, settings))
+    const boundaries = [expires - soonMs(ttl, settings), expires]
+    if (wakesFirst && nextWakeAt !== undefined) {
+      // 寬限期結束還沒有新回合，就要重新評估、照樣提醒
+      boundaries.push(nextWakeAt + WAKE_GRACE_MS)
+    }
+    schedule($, now, boundaries)
   } else {
     timer?.cancel()
     timer = undefined
@@ -378,6 +402,7 @@ async function evaluate($: EngineInterface): Promise<void> {
     settings.enabled &&
     expires !== undefined &&
     state === 'soon' &&
+    !wakesFirst &&
     notifiedFor !== expires &&
     !muted &&
     context !== undefined &&
@@ -401,6 +426,7 @@ async function remind($: EngineInterface, settings: Settings, remainingMs: numbe
     session: (sessionId ?? '').slice(0, 8),
     remaining: formatRemaining(remainingMs),
     ttl: ttl ?? '',
+    background: backgroundCount > 0 ? '，背景工作還在跑' : '',
   })
   try {
     const result = await $.process.run(settings.speaker, {
@@ -564,6 +590,9 @@ export const register: Register = on => {
         await currentSession($)
         turnRunning = true
         muted = false
+        // 新回合（使用者回話、排程或背景工作叫醒）：等這回合結束的 classic.Stop 再記
+        nextWakeAt = undefined
+        backgroundCount = 0
         await saveClock($)
         await evaluate($)
       })
@@ -589,6 +618,20 @@ export const register: Register = on => {
     if (e.agentId === undefined && isInteractive && !retired) {
       await guard($, 'turn.complete', async () => {
         turnRunning = false
+        await saveClock($)
+        await evaluate($)
+      })
+    }
+
+    return next(e)
+  })
+
+  on('classic.Stop', async ($, e, next) => {
+    // 主回合結束：記下之後會叫醒這個 session 的排程，以及還在跑的背景工作
+    if (e.agent_id === undefined && isInteractive && !retired) {
+      await guard($, 'Stop', async () => {
+        nextWakeAt = earliestWake(e.session_crons)
+        backgroundCount = e.background_tasks?.length ?? 0
         await saveClock($)
         await evaluate($)
       })
