@@ -97,8 +97,14 @@ test('wakesBeforeExpiry：到期前 5 秒以前；排程時間過後 1 分鐘內
 })
 
 test('statusText：有排程時附上 wake 時刻', async () => {
-  expect(statusText('idle', 300_000, 200_000)).toMatch(/^idle → \d\d:\d\d · wake \d\d:\d\d$/)
-  expect(statusText('wait', 300_000, 200_000)).toBe('wait')
+  expect(statusText('idle', 300_000, 100_000, 200_000)).toMatch(/^idle → \d\d:\d\d · wake \d\d:\d\d$/)
+  expect(statusText('wait', 300_000, 100_000, 200_000)).toMatch(/^wait → \d\d:\d\d$/)
+})
+
+test('statusText：wait 時快取還沒過期就附上到期時刻；沒有快取或已過期只顯示 wait', async () => {
+  expect(statusText('wait', 300_000, 299_999)).toMatch(/^wait → \d\d:\d\d$/)
+  expect(statusText('wait', 300_000, 300_000)).toBe('wait')
+  expect(statusText('wait', undefined, 0)).toBe('wait')
 })
 
 // ── 掛在引擎上的行為 ──
@@ -381,6 +387,31 @@ test('context 低於門檻不唸，但狀態列照常顯示', async ($, on) => {
 
 // ── 輪到誰 ──
 
+test('agent 在跑時狀態列也顯示到期時刻，每個請求更新；跑到過期就只剩 wait', async ($, on) => {
+  const clock = mock.clock(on)
+  const w = world(on, clock.sleep)
+
+  await $.session.start(START)
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  // 第一個請求還沒回來：還沒有快取可顯示
+  expect(w.statuses.at(-1)).toBe('wait')
+  await step($)
+  const first = w.statuses.at(-1)
+  expect(first).toMatch(/^wait → \d\d:\d\d$/)
+
+  // 兩分鐘後的下一個請求把到期時刻往後推
+  await clock.advance(120_000)
+  await step($)
+  const second = w.statuses.at(-1)
+  expect(second).toMatch(/^wait → \d\d:\d\d$/)
+  expect(second).not.toBe(first)
+
+  // 工具跑得比快取壽命久：到期時不唸（還輪不到使用者），狀態列不留著過去的時刻
+  await clock.advance(300_000)
+  expect(w.statuses.at(-1)).toBe('wait')
+  expect(w.ran).toEqual([])
+})
+
 test('agent 在跑時不提醒；進入 soon 之後才輪到使用者，立刻提醒', async ($, on) => {
   const clock = mock.clock(on)
   const w = world(on, clock.sleep)
@@ -391,7 +422,7 @@ test('agent 在跑時不提醒；進入 soon 之後才輪到使用者，立刻�
   w.state = { status: 'busy' }
   await clock.advance(250_000)
   expect(w.ran).toEqual([])
-  expect(w.statuses.at(-1)).toBe('wait')
+  expect(w.statuses.at(-1)).toMatch(/^wait → \d\d:\d\d$/)
 
   // 前景工作跑過了提醒時間，之後才跳出權限對話框
   w.state = { status: 'waiting', waitingFor: 'permission prompt' }
@@ -450,6 +481,8 @@ test('串流中途被 Esc 關掉：快取時鐘不變，aborted 的 turn.complet
 
   await $.session.start(START)
   await turn($)
+  const expiry = w.statuses.at(-1)?.replace('idle', 'wait')
+  expect(expiry).toMatch(/^wait → \d\d:\d\d$/)
 
   await clock.advance(10_000)
   await $.turn.start({ text: '再來', turnId: 't2' })
@@ -461,7 +494,7 @@ test('串流中途被 Esc 關掉：快取時鐘不變，aborted 的 turn.complet
   await stream.next()
   await stream.return(undefined as never)
   release()
-  expect(w.statuses.at(-1)).toBe('wait')
+  expect(w.statuses.at(-1)).toBe(expiry)
 
   await $.turn.complete({ ...TURN, turnId: 't2', reason: 'aborted', isAborted: true })
   // 仍以 0 發出的請求為準：240s 提醒
@@ -804,7 +837,7 @@ test('reload：主回合在跑、對話框在等人；回答後 agent 繼續跑�
   // 使用者回答了，agent 繼續跑
   w.state = { status: 'busy' }
   await $.session.state(w.state)
-  expect(w.statuses.at(-1)).toBe('wait')
+  expect(w.statuses.at(-1)).toMatch(/^wait → \d\d:\d\d$/)
   await clock.advance(240_000)
   expect(w.ran).toEqual([])
 })

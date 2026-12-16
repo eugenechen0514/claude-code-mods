@@ -191,16 +191,19 @@ export function formatClock(ms: number): string {
 
 /**
  * 狀態列的文字：顯示到期時刻而非倒數，只在狀態改變時更新。沒有可顯示的就回傳 undefined。
+ * Claude 還在跑（wait）時，快取還沒過期就附上到期時刻（之後沒有新請求的話，到那時失效）；
+ * 沒有快取或已經過期就只顯示 wait。
  * `wakeAt` 是會在到期前叫醒這個 session 的排程時間（有的話附在後面）。
  */
 export function statusText(
   state: DisplayState,
   expires: number | undefined,
+  now: number,
   wakeAt?: number,
 ): string | undefined {
   switch (state) {
     case 'wait':
-      return 'wait'
+      return expires === undefined || now >= expires ? 'wait' : `wait → ${formatClock(expires)}`
     case 'idle':
     case 'soon': {
       if (expires === undefined) {

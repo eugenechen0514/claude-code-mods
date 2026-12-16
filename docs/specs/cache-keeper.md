@@ -159,7 +159,8 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
   - `updatedAt` 超過 2 小時（crash 的 session）
   用 `ifVersion` 可以避免刪掉擁有者剛更新的項目。
 - **狀態列**（`$.ui.status`）**只顯示這個 session 自己的狀態**，而且顯示**到期時刻**，不顯示倒數秒數。只在狀態改變時更新，不需要 ticker。
-  - 例如 `idle → 10:42`、`soon → 10:42`、`expired`、`wait`
+  - 例如 `idle → 10:42`、`soon → 10:42`、`expired`、`wait → 10:42`、`wait`
+  - **running 時也顯示到期時刻**（`wait → 10:42`，0.3.0）：快取從最後一個請求算起，之後沒有新請求就在那時失效；每個 step 更新一次。還沒有快取、或工具跑到過期之後，只顯示 `wait`，不留著過去的時刻（到期邊界的 timer 會重新評估）。running 時仍然不提醒。
   - 沒有倒數時顯示空白
   - 跨 session 的摘要不在 v1 範圍
 
@@ -219,9 +220,9 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 
 ## 10. 測試（`claude plugin test mods/cache-keeper`）
 
-用虛擬時鐘、版本化的 store／state 模擬和 classic 事件測試，共 53 個：
+用虛擬時鐘、版本化的 store／state 模擬和 classic 事件測試，共 55 個：
 - 基本流程：到期前提醒、長時間串流從請求發出時算、1h TTL、沒用到快取不倒數、`usage: null` 沿用舊值、context 低於門檻只是不唸
-- 輪到誰：running 時不提醒、進入 soon 之後才轉成 awaiting 會立刻提醒、背景 agent `busy` 仍算 awaiting、timer 先讀到 waiting 後同值事件仍同步 store、idle 時打 slash command 不改變狀態、串流中途被 Esc 關掉後 aborted 的 `turn.complete` 解除 wait
+- 輪到誰：running 時狀態列顯示到期時刻（每個請求更新，過期後只剩 wait）、running 時不提醒、進入 soon 之後才轉成 awaiting 會立刻提醒、背景 agent `busy` 仍算 awaiting、timer 先讀到 waiting 後同值事件仍同步 store、idle 時打 slash command 不改變狀態、串流中途被 Esc 關掉後 aborted 的 `turn.complete` 解除 wait
 - 只提醒一次：重複事件與重複 `turn.complete` 不再唸、兩個評估同時發生只唸一次、快取延長後可再提醒、mute、已經過期不唸、timer 晚到（筆電睡眠）不唸
 - 開關與設定：off／on、別的 session 重新打開後關著時排的 timer 會生效、set speaker／message、設定寫不進 store 時回報並可重試
 - store：寫入失敗時提醒照常且恢復後補寫、節流規則、session id 改變、session 結束（含刪除失敗）、list 用版本比對清除（含讀取後擁有者剛好更新的情況）

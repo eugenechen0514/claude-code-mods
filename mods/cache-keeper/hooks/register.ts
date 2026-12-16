@@ -383,7 +383,7 @@ async function evaluate($: EngineInterface): Promise<void> {
   const wakesFirst = expires !== undefined && wakesBeforeExpiry(nextWakeAt, now, expires)
   setStatus(
     $,
-    settings.enabled ? statusText(state, expires, wakesFirst ? nextWakeAt : undefined) : undefined,
+    settings.enabled ? statusText(state, expires, now, wakesFirst ? nextWakeAt : undefined) : undefined,
   )
   if (expires !== undefined && ttl !== undefined) {
     const boundaries = [expires - soonMs(ttl, settings), expires]

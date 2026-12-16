@@ -51,7 +51,8 @@ This session's state and the time its cache expires:
 
 | Shown | Meaning |
 | --- | --- |
-| `wait` | Claude is working |
+| `wait → 10:42` | Claude is working; if no further request follows, the cache expires at 10:42. Each request moves the time |
+| `wait` | Claude is working, and there is no live cache: the first request has not come back yet, or a tool has run past the expiry |
 | `idle → 10:42` | Your turn; the cache expires at 10:42 |
 | `soon → 10:42` | Your turn, and the cache is about to expire |
 | `idle → 10:42 · wake 10:40` | A schedule will start a turn at 10:40, before the cache expires: no reminder |
