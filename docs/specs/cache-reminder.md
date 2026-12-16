@@ -1,18 +1,19 @@
-# Spec：`cache-keeper` mod
+# Spec：`cache-reminder` mod
 
 > 狀態：已實作（PR #4）。設計經 reviewer 兩輪審查，§8 spike (a)(b)(d) 已完成（2026-12-16）；PR review 的修正已併入本文（§4「reload 與作廢」、§6 寫入規則）。
+> 改名：0.4.0 起由 `cache-keeper` 改名為 `cache-reminder`（原名像是會「保住」快取，但它只提醒）。plugin 名稱、指令、`$.state` 與 `$.store` 的名稱空間都跟著變；舊名字留下的設定和隨對話保存的時鐘不搬移。本文一律用新名字，PR #4–#6 與 tag `cache-keeper-v0.2.0`、`cache-keeper-v0.3.0` 是改名前的歷史。
 > 最低版本：Claude Code **2.1.348**（`session.state` 事件、`$.store` 的 lock 與版本都是這版才有）。
 
 ## 1. 要解的問題
 
 Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回話，快取會失效，下一回合得重新寫入整段 context，又貴又慢。
-`cache-keeper` 在快取快失效、且輪到使用者時主動提醒（預設用 macOS `say`），並提供跨 session 的列表，看各 session 的快取何時到期。
+`cache-reminder` 在快取快失效、且輪到使用者時主動提醒（預設用 macOS `say`），並提供跨 session 的列表，看各 session 的快取何時到期。
 
 和引擎內建功能的差別：`/usage` 的「Prompt cache (main)」只能被動查詢快取是否 warm。本 mod 提供的是**主動語音提醒**和**跨 session 列表**。
 
 ## 2. 背景事實
 
-代號：`n.ts` = Claude Code 2.1.348 的 mod API 型別檔（mod 載入後位於 `mods/cache-keeper/.claude-plugin/types/claude-code/index.d.ts`）。下面以型別或事件名稱為準；行號只供參考，會隨版本變動。
+代號：`n.ts` = Claude Code 2.1.348 的 mod API 型別檔（mod 載入後位於 `mods/cache-reminder/.claude-plugin/types/claude-code/index.d.ts`）。下面以型別或事件名稱為準；行號只供參考，會隨版本變動。
 
 - **TTL 不固定**（https://code.claude.com/docs/en/prompt-caching.md）：
   - 訂閱方案的主對話在額度內預設 1h；超額改用 usage credits 時，會**在 session 中途**掉到 5m。
@@ -98,7 +99,7 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
   - rewind：引擎放回舊值，但進行中的時鐘不變；只記下「`$.state` 裡現在是舊值」，下一次存檔把目前的值寫回去。
 - **不直接信保存的值**（`toKept`）：transcript 檔可以被改。`sessionId` 不是目前的對話（例如 `--fork-session`）不還原；欄位型別不對的丟掉；請求時間在未來、或沒有成對的 TTL，當成沒有時鐘。值裡只有時間與 TTL，沒有任何授權或機密。
 - **還原之後**：照一般規則評估。還沒過期 → 狀態列和列表馬上出現，到點提醒；已在 soon 區間且沒提醒過 → 馬上提醒一次；已過期 → `expired`、不唸；過期超過一小時 → 狀態列 `expired`，但不寫進列表（列表一讀就會清掉）。
-- **限制**：回合跑到一半 process 被強制結束，還原的是上一回合結束時的時鐘（實測：`kill -9` 後還原出前一回合的到期時刻；偏早，不會把失效的快取當成有效）。正常離開（含閒置時才寫入的 `notifiedFor`）都會存到。0.3.0 之前留下的對話沒有 `kept`。
+- **限制**：回合跑到一半 process 被強制結束，還原的是上一回合結束時的時鐘（實測：`kill -9` 後還原出前一回合的到期時刻；偏早，不會把失效的快取當成有效）。正常離開（含閒置時才寫入的 `notifiedFor`）都會存到。0.3.0 之前留下的對話沒有 `kept`；0.3.0 的 `kept` 掛在舊名字 `cache-keeper` 下，改名後讀不到。
 
 ### 背景工作與排程（PR #5）
 
@@ -171,7 +172,7 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
   - 背景寫入失敗只記 debug log（`$.ui.log(..., { to: 'debug' })`），**不更新**節流時間，下一次評估就重試。
   - 設定類指令（`on|off`、`set`）寫入失敗時回報「Not saved」，請使用者重試。
   - 絕不能讓錯誤從 `turn.step` 的 generator 或 `session.end` 丟出去。
-- **清除改由讀的人做**：`/cache-keeper list` 時用 versioned 讀取，略過並刪除（`delete(key, { ifVersion })`）以下兩種項目：
+- **清除改由讀的人做**：`/cache-reminder list` 時用 versioned 讀取，略過並刪除（`delete(key, { ifVersion })`）以下兩種項目：
   - `awaiting` 且 `expiresAt + 1h < now`
   - `updatedAt` 超過 2 小時（crash 的 session）
   用 `ifVersion` 可以避免刪掉擁有者剛更新的項目。
@@ -184,15 +185,15 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 ## 7. 指令
 
 ```
-/cache-keeper on|off          總開關（機器共用）
-/cache-keeper list            列出所有 session 的項目（順便清掉過期項目）
-/cache-keeper test            立刻用目前的設定唸一次
-/cache-keeper mute            這次 idle 期間不提醒這個 session（下一個主對話 turn.start 時解除）
-/cache-keeper set speaker <argv...>
-/cache-keeper set message <text>
-/cache-keeper set soon5m <sec>
-/cache-keeper set soon1h <sec>
-/cache-keeper set minContext <tokens>
+/cache-reminder on|off          總開關（機器共用）
+/cache-reminder list            列出所有 session 的項目（順便清掉過期項目）
+/cache-reminder test            立刻用目前的設定唸一次
+/cache-reminder mute            這次 idle 期間不提醒這個 session（下一個主對話 turn.start 時解除）
+/cache-reminder set speaker <argv...>
+/cache-reminder set message <text>
+/cache-reminder set soon5m <sec>
+/cache-reminder set soon1h <sec>
+/cache-reminder set minContext <tokens>
 ```
 
 `command.run` 的 `e.args` 是原始字串，`speaker` 用空白切開即可，不支援引號。
@@ -229,14 +230,15 @@ Claude Code 對話有 prompt cache。agent 停下後，使用者若太久沒回�
 ## 9. README 要註明
 
 - 最低版本 Claude Code 2.1.348。
+- 從 `cache-keeper` 換過來的步驟：先移除舊的再安裝，設定要重設，換裝後第一次 resume 會空白一次。
 - 到期時間是上界：換 model、compact 等動作會讓快取提早失效。
 - 提醒可能偏早：背景請求可能已經延長了快取，但 mod 看不到。
 - 排程叫醒時間來自沒寫進文件的 `next_fire_at`；拿掉後退回照常提醒。
-- resume 之後還原不了的情況：0.3.0 之前留下的對話、`--fork-session`；process 在回合中途被強制結束時，還原的到期時間偏早。
+- resume 之後還原不了的情況：0.4.0（改名）之前留下的對話、`--fork-session`；process 在回合中途被強制結束時，還原的到期時間偏早。
 - 用 `--plugin-dir` 開發載入的版本和從 marketplace 安裝的版本，store 是分開的。
 - saymend-voice 在聽寫時，`say` 的聲音會被當成使用者在說話（`mods/saymend-voice/hooks/register.ts:19-20`）。
 
-## 10. 測試（`claude plugin test mods/cache-keeper`）
+## 10. 測試（`claude plugin test mods/cache-reminder`）
 
 用虛擬時鐘、版本化的 store／state 模擬和 classic 事件測試，共 67 個：
 - 基本流程：到期前提醒、長時間串流從請求發出時算、1h TTL、沒用到快取不倒數、`usage: null` 沿用舊值、context 低於門檻只是不唸

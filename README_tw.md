@@ -9,7 +9,7 @@ Claude Code 的 mod（plugin）marketplace。每個 mod 放在 `mods/` 底下各
 | Mod | 說明 |
 | --- | --- |
 | [`saymend-voice`](./mods/saymend-voice/README_tw.md) | 用 Saymend 本機語音輸入，並以系統語音朗讀 Claude 的回覆 |
-| [`cache-keeper`](./mods/cache-keeper/README_tw.md) | 快取快失效、且輪到你回話時用語音提醒，並列出每個 session 的快取何時到期 |
+| [`cache-reminder`](./mods/cache-reminder/README_tw.md) | 快取快失效、且輪到你回話時用語音提醒，並列出每個 session 的快取何時到期 |
 
 ## 安裝
 

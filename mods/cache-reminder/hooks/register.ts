@@ -28,9 +28,9 @@ import {
 } from './logic'
 
 /** 這個 session 的快取時鐘（$.state）。 */
-const CLOCK = { plugin: 'cache-keeper', key: 'clock' } as const
+const CLOCK = { plugin: 'cache-reminder', key: 'clock' } as const
 /** 隨對話保存的快取時鐘：離開後 resume 同一個對話時還原。 */
-const KEPT = { plugin: 'cache-keeper', key: 'kept' } as const
+const KEPT = { plugin: 'cache-reminder', key: 'kept' } as const
 
 /** running 期間只有快取時鐘前進時，寫 store 的最小間隔。 */
 const WRITE_THROTTLE_MS = 60_000
@@ -46,16 +46,16 @@ const NOT_SAVED = 'Not saved: the settings store is busy. Try again.'
 const USAGE = [
   'Reminds you, out loud, before this conversation\'s prompt cache expires while it is your turn.',
   '',
-  '  /cache-keeper list                 every session\'s cache: state, TTL, expiry time (default)',
-  '  /cache-keeper on|off               turn reminders on or off (every session on this machine)',
-  '  /cache-keeper test                 play the reminder now with the current settings',
-  '  /cache-keeper mute                 no reminder for this session until your next message',
+  '  /cache-reminder list                 every session\'s cache: state, TTL, expiry time (default)',
+  '  /cache-reminder on|off               turn reminders on or off (every session on this machine)',
+  '  /cache-reminder test                 play the reminder now with the current settings',
+  '  /cache-reminder mute                 no reminder for this session until your next message',
   'Settings (shared by every session on this machine)',
-  '  /cache-keeper set speaker <argv…>  command that reads the message from stdin (default: say -r 180)',
-  '  /cache-keeper set message <text>   what to say; {project} {session} {remaining} {ttl} {background} (default: {project} 快取剩 {remaining}{background})',
-  '  /cache-keeper set soon5m <sec>     remind this long before a 5-minute cache expires (default 60)',
-  '  /cache-keeper set soon1h <sec>     remind this long before a 1-hour cache expires (default 300)',
-  '  /cache-keeper set minContext <n>   skip sessions whose context is under n tokens (default 20000)',
+  '  /cache-reminder set speaker <argv…>  command that reads the message from stdin (default: say -r 180)',
+  '  /cache-reminder set message <text>   what to say; {project} {session} {remaining} {ttl} {background} (default: {project} 快取剩 {remaining}{background})',
+  '  /cache-reminder set soon5m <sec>     remind this long before a 5-minute cache expires (default 60)',
+  '  /cache-reminder set soon1h <sec>     remind this long before a 1-hour cache expires (default 300)',
+  '  /cache-reminder set minContext <n>   skip sessions whose context is under n tokens (default 20000)',
 ].join('\n')
 
 // ── 模組狀態（reload 後歸零；快取時鐘從 $.state 讀回） ──
@@ -151,7 +151,7 @@ function retire(): void {
 /** 寫一行到 debug log（`claude --debug`）。 */
 function debug($: EngineInterface, text: string): void {
   try {
-    $.ui.log(`cache-keeper: ${text}`, { to: 'debug' })
+    $.ui.log(`cache-reminder: ${text}`, { to: 'debug' })
   } catch {
     // 連 log 都失敗就算了：不能讓 hook 因此失敗
   }
@@ -492,10 +492,10 @@ async function remind($: EngineInterface, settings: Settings, remainingMs: numbe
     })
     if (result.exitCode !== 0) {
       const why = result.stderr.trim().slice(0, 200)
-      $.ui.toast(`cache-keeper: ${settings.speaker[0]} exited with ${result.exitCode}${why ? `: ${why}` : ''}`)
+      $.ui.toast(`cache-reminder: ${settings.speaker[0]} exited with ${result.exitCode}${why ? `: ${why}` : ''}`)
     }
   } catch (err) {
-    $.ui.toast(`cache-keeper: could not run ${settings.speaker[0]}: ${String(err)}`)
+    $.ui.toast(`cache-reminder: could not run ${settings.speaker[0]}: ${String(err)}`)
   }
 }
 
@@ -584,7 +584,7 @@ async function runSet($: EngineInterface, rest: string[], raw: string): Promise<
   const [key, ...values] = rest
   if (key === 'speaker') {
     if (values.length === 0) {
-      return 'Usage: /cache-keeper set speaker <argv…>  (e.g. say -r 180)'
+      return 'Usage: /cache-reminder set speaker <argv…>  (e.g. say -r 180)'
     }
     if (!(await saveSetting($, 'speaker', values))) {
       return NOT_SAVED
@@ -596,7 +596,7 @@ async function runSet($: EngineInterface, rest: string[], raw: string): Promise<
     // 保留原文的空白：從原始參數字串切出 message 之後的部分
     const text = raw.replace(/^\s*set\s+message\s*/, '')
     if (text.trim() === '') {
-      return 'Usage: /cache-keeper set message <text>'
+      return 'Usage: /cache-reminder set message <text>'
     }
     if (!(await saveSetting($, 'message', text))) {
       return NOT_SAVED
@@ -607,7 +607,7 @@ async function runSet($: EngineInterface, rest: string[], raw: string): Promise<
   if (key === 'soon5m' || key === 'soon1h' || key === 'minContext') {
     const n = Number(values[0])
     if (values.length !== 1 || !Number.isInteger(n) || n < 0) {
-      return `Usage: /cache-keeper set ${key} <non-negative integer>`
+      return `Usage: /cache-reminder set ${key} <non-negative integer>`
     }
     if (!(await saveSetting($, key, n))) {
       return NOT_SAVED
@@ -624,7 +624,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     await $.command.register({
-      name: 'cache-keeper',
+      name: 'cache-reminder',
       description: 'Prompt cache reminders: list every session\'s cache, on|off, test, mute, set',
       argumentHint: '[list|on|off|test|mute|set <key> <value>]',
       immediate: true,
@@ -684,7 +684,7 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('state.set', { plugin: 'cache-keeper', key: 'kept' }, async ($, e, next) => {
+  on('state.set', { plugin: 'cache-reminder', key: 'kept' }, async ($, e, next) => {
     const result = await next(e)
     // 引擎把隨對話保存的值放回來（resume、rewind）。記下它目前的內容，下一次存檔才知道要不要重寫。
     // 啟動時由 session.start 接手；process 內的 /resume 不會有 session.start，所以在這裡接手。
@@ -768,7 +768,7 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'cache-keeper' }, async ($, e) => {
+  on('command.run', { command: 'cache-reminder' }, async ($, e) => {
     const words = e.args.trim().split(/\s+/).filter(Boolean)
     const [verb = 'list', ...rest] = words
 

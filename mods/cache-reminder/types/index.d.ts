@@ -1,4 +1,4 @@
-// cache-keeper 放在 $.state 的值。
+// cache-reminder 放在 $.state 的值。
 // `clock` 只在這個 process 有效（hot reload 後仍在）；`kept` 隨對話保存，resume 之後還原。
 
 /** 快取的存活時間。 */
@@ -47,7 +47,7 @@ export type KeptClock = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'cache-keeper': {
+    'cache-reminder': {
       clock: ClockState
       kept: KeptClock
     }

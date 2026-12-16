@@ -1,10 +1,10 @@
-# cache-keeper
+# cache-reminder
 
 English | [繁體中文](README_tw.md)
 
 Claude Code keeps a prompt cache for each conversation. If you leave a conversation alone for too long after Claude stops, the cache expires, and your next message has to write the whole context again, which is slower and costs more.
 
-cache-keeper says a reminder out loud (macOS `say` by default) shortly before the cache expires, and only while it is your turn. It also lists every session on this machine with the time its cache expires.
+cache-reminder says a reminder out loud (macOS `say` by default) shortly before the cache expires, and only while it is your turn. It also lists every session on this machine with the time its cache expires.
 
 Claude Code's own `/usage` shows whether the cache is warm right now. This mod adds a reminder that comes to you, and a list across sessions.
 
@@ -13,8 +13,22 @@ Requires Claude Code **2.1.348** or later.
 ## Installation
 
 ```
-/plugin install cache-keeper --marketplace eugenechen0514/claude-code-mods
+/plugin install cache-reminder --marketplace eugenechen0514/claude-code-mods
 ```
+
+### Coming from cache-keeper
+
+As of 0.4.0 this mod is called `cache-reminder`, not `cache-keeper`, and its command is `/cache-reminder`, not `/cache-keeper`. If you installed `cache-keeper`, remove it and then install this one:
+
+```
+claude plugin uninstall cache-keeper@claude-code-mods
+claude plugin marketplace update claude-code-mods
+claude plugin install cache-reminder --marketplace eugenechen0514/claude-code-mods
+```
+
+- Don't keep both installed, or you are reminded twice.
+- Settings (`set speaker`, `set message` and the rest) do not carry over: set them again.
+- The first resume or `/restart` after the switch shows an empty status line once: a clock kept under the old name cannot be read.
 
 ## How it works
 
@@ -30,15 +44,15 @@ Requires Claude Code **2.1.348** or later.
 
 | Command | What it does |
 | --- | --- |
-| `/cache-keeper` or `/cache-keeper list` | Every session's state, TTL and expiry time. Old entries are removed as it lists |
-| `/cache-keeper on` / `off` | Turn reminders on or off for every session on this machine. Other sessions pick it up at their next check, at the latest when their next reminder is due |
-| `/cache-keeper test` | Play the reminder now with the current settings |
-| `/cache-keeper mute` | No reminder for this session until Claude's next turn starts (usually your next message) |
-| `/cache-keeper set speaker <argv…>` | The command that reads the message from its stdin (default `say -r 180`) |
-| `/cache-keeper set message <text>` | What to say (default `{project} 快取剩 {remaining}{background}`) |
-| `/cache-keeper set soon5m <sec>` | How long before a 5-minute cache expires to remind you (default 60) |
-| `/cache-keeper set soon1h <sec>` | How long before a 1-hour cache expires to remind you (default 300) |
-| `/cache-keeper set minContext <tokens>` | Skip sessions whose context is smaller (default 20000) |
+| `/cache-reminder` or `/cache-reminder list` | Every session's state, TTL and expiry time. Old entries are removed as it lists |
+| `/cache-reminder on` / `off` | Turn reminders on or off for every session on this machine. Other sessions pick it up at their next check, at the latest when their next reminder is due |
+| `/cache-reminder test` | Play the reminder now with the current settings |
+| `/cache-reminder mute` | No reminder for this session until Claude's next turn starts (usually your next message) |
+| `/cache-reminder set speaker <argv…>` | The command that reads the message from its stdin (default `say -r 180`) |
+| `/cache-reminder set message <text>` | What to say (default `{project} 快取剩 {remaining}{background}`) |
+| `/cache-reminder set soon5m <sec>` | How long before a 5-minute cache expires to remind you (default 60) |
+| `/cache-reminder set soon1h <sec>` | How long before a 1-hour cache expires to remind you (default 300) |
+| `/cache-reminder set minContext <tokens>` | Skip sessions whose context is smaller (default 20000) |
 
 Variables in the message: `{project}` (the folder name of the session's directory), `{session}` (the first 8 characters of the session id), `{remaining}` (such as `60 秒` or `5 分鐘`), `{ttl}` (`5m` or `1h`), `{background}` (`，背景工作還在跑` while background work is running, otherwise empty).
 
@@ -67,15 +81,15 @@ It shows the expiry time instead of a countdown, so it changes only when the sta
 - **The expiry time is an upper bound.** Switching model, changing effort, turning on fast mode, a change to MCP servers or plugins, and compaction all make the next request miss the cache earlier.
 - **A reminder may come early.** Background requests that read the same prompt (such as prompt suggestions) may have kept the cache warm, but a mod cannot see them.
 - **When a schedule wakes the session** is read from a field Claude Code 2.1.348 sends but does not document (`next_fire_at`). If a later version drops it, schedules are ignored and you are reminded as usual. A schedule that has not started a turn within a minute of its time no longer holds the reminder back.
-- **What a resume cannot bring back.** A conversation left by a version before 0.3.0 has no clock kept, and a conversation forked with `--fork-session` is not restored either: both show nothing until the next request. And when the process is killed in the middle of a turn (a crash, a closed terminal), what comes back is the clock as the previous turn left it, so the expiry time shown is on the early side.
+- **What a resume cannot bring back.** A conversation left before 0.4.0 (when the mod was still called cache-keeper, or earlier, before it kept a clock) has no clock to restore, and a conversation forked with `--fork-session` is not restored either: both show nothing until the next request. And when the process is killed in the middle of a turn (a crash, a closed terminal), what comes back is the clock as the previous turn left it, so the expiry time shown is on the early side.
 - **Development and installed copies keep separate settings.** A copy loaded with `--plugin-dir` and one installed from the marketplace have separate stores, and their lists don't see each other.
 - **With saymend-voice.** While saymend-voice is dictating, the reminder's voice may be taken as your speech.
 
 ## Development
 
 ```
-claude plugin validate mods/cache-keeper
-claude plugin test mods/cache-keeper
+claude plugin validate mods/cache-reminder
+claude plugin test mods/cache-reminder
 ```
 
-To try it in a session: `claude --plugin-dir mods/cache-keeper`. The design and the tests behind each decision are in [`docs/specs/cache-keeper.md`](../../docs/specs/cache-keeper.md).
+To try it in a session: `claude --plugin-dir mods/cache-reminder`. The design and the tests behind each decision are in [`docs/specs/cache-reminder.md`](../../docs/specs/cache-reminder.md).
