@@ -22,6 +22,10 @@ export type ClockState = {
   /** 已經提醒過的 expiresAt：同一個到期時間只提醒一次 */
   notifiedFor?: number
   muted?: boolean
+  /** 主回合結束時，最早會叫醒這個 session 的排程時間（/loop、CronCreate…） */
+  nextWakeAt?: number
+  /** 主回合結束時還在跑的背景工作數量 */
+  background?: number
 }
 
 declare module 'claude-code' {

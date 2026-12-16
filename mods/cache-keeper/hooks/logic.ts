@@ -86,7 +86,7 @@ export type Settings = {
 export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
   speaker: ['say', '-r', '180'],
-  message: '{project} 快取剩 {remaining}',
+  message: '{project} 快取剩 {remaining}{background}',
   soon5m: 60,
   soon1h: 300,
   minContext: 20_000,
@@ -189,14 +189,27 @@ export function formatClock(ms: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-/** 狀態列的文字：顯示到期時刻而非倒數，只在狀態改變時更新。沒有可顯示的就回傳 undefined。 */
-export function statusText(state: DisplayState, expires: number | undefined): string | undefined {
+/**
+ * 狀態列的文字：顯示到期時刻而非倒數，只在狀態改變時更新。沒有可顯示的就回傳 undefined。
+ * `wakeAt` 是會在到期前叫醒這個 session 的排程時間（有的話附在後面）。
+ */
+export function statusText(
+  state: DisplayState,
+  expires: number | undefined,
+  wakeAt?: number,
+): string | undefined {
   switch (state) {
     case 'wait':
       return 'wait'
     case 'idle':
-    case 'soon':
-      return expires === undefined ? undefined : `${state} → ${formatClock(expires)}`
+    case 'soon': {
+      if (expires === undefined) {
+        return undefined
+      }
+      const wake = wakeAt === undefined ? '' : ` · wake ${formatClock(wakeAt)}`
+
+      return `${state} → ${formatClock(expires)}${wake}`
+    }
     case 'expired':
       return 'expired'
     case 'none':
@@ -207,6 +220,41 @@ export function statusText(state: DisplayState, expires: number | undefined): st
 /** 把範本裡的 `{name}` 換成變數值；不認得的變數原樣保留。 */
 export function expand(template: string, vars: Readonly<Record<string, string>>): string {
   return template.replace(/\{(\w+)\}/g, (whole, name: string) => vars[name] ?? whole)
+}
+
+/**
+ * 從 classic.Stop 的 `session_crons` 找出最早的下一次執行時間（毫秒）。
+ * `next_fire_at` 不在型別檔裡（2.1.348 實測才有）：沒有或格式不對就回傳 undefined，
+ * 呼叫端退回「照樣提醒」。
+ */
+export function earliestWake(crons: unknown): number | undefined {
+  if (!Array.isArray(crons)) {
+    return undefined
+  }
+  let earliest: number | undefined
+  for (const cron of crons) {
+    const at = (cron as { next_fire_at?: unknown } | null)?.next_fire_at
+    if (typeof at === 'number' && Number.isFinite(at) && (earliest === undefined || at < earliest)) {
+      earliest = at
+    }
+  }
+
+  return earliest
+}
+
+/**
+ * 排程會不會在快取到期前叫醒這個 session（叫醒的回合會延長快取，就不必提醒）。
+ * 留一點餘裕：排程在到期前一刻才觸發，請求可能來不及在到期前送出。
+ */
+export const WAKE_MARGIN_MS = 5_000
+/**
+ * 排程時間過後多久仍視為「正在叫醒」：排程觸發時，引擎的狀態事件會比 turn.start 先到，
+ * 這段空檔不能當成排程已經不在。超過這段時間還沒有新回合（例如排程被取消），就照樣提醒。
+ */
+export const WAKE_GRACE_MS = 60_000
+
+export function wakesBeforeExpiry(wakeAt: number | undefined, now: number, expires: number): boolean {
+  return wakeAt !== undefined && wakeAt + WAKE_GRACE_MS > now && wakeAt <= expires - WAKE_MARGIN_MS
 }
 
 /** 路徑的最後一段（資料夾名稱）。 */
