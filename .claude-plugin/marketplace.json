@@ -1,11 +1,18 @@
 {
   "name": "claude-code-mods",
-  "owner": { "name": "eugenechen0514" },
+  "owner": {
+    "name": "eugenechen0514"
+  },
   "plugins": [
     {
       "name": "saymend-voice",
       "source": "./mods/saymend-voice",
       "description": "用 Saymend 本機語音輸入，並由 Saymend 朗讀 Claude 的回覆"
+    },
+    {
+      "name": "cache-keeper",
+      "source": "./mods/cache-keeper",
+      "description": "快取快失效、且輪到你回話時，用語音提醒；並列出所有 session 的 prompt cache 何時到期"
     }
   ]
 }
