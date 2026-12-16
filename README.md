@@ -9,7 +9,7 @@ A marketplace of Claude Code mods (plugins). Each mod lives in its own folder un
 | Mod | Description |
 | --- | --- |
 | [`saymend-voice`](./mods/saymend-voice/README.md) | Use Saymend for local voice input and read Claude's replies aloud with the system voice |
-| [`cache-keeper`](./mods/cache-keeper/README.md) | Says a reminder out loud before the prompt cache expires while it is your turn, and lists when every session's cache expires |
+| [`cache-reminder`](./mods/cache-reminder/README.md) | Says a reminder out loud before the prompt cache expires while it is your turn, and lists when every session's cache expires |
 
 ## Installation
 

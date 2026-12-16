@@ -508,7 +508,7 @@ test('idle 時打 slash command 不改變狀態', async ($, on) => {
   await $.session.start(START)
   await turn($)
   await clock.advance(100_000)
-  await $.command.run({ ...TYPED, command: 'cache-keeper', args: 'list' })
+  await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'list' })
   await clock.advance(140_000)
   expect(w.ran.length).toBe(1)
 })
@@ -595,7 +595,7 @@ test('mute 後這次不提醒，下一個回合自動解除', async ($, on) => {
 
   await $.session.start(START)
   await turn($)
-  const { text } = await $.command.run({ ...TYPED, command: 'cache-keeper', args: 'mute' })
+  const { text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'mute' })
   expect(text).toMatch(/muted/)
   expect(entry(w)?.muted).toBe(true)
   await clock.advance(240_000)
@@ -651,13 +651,13 @@ test('off 時不唸、狀態列清空；on 之後恢復', async ($, on) => {
   const w = world(on, clock.sleep)
 
   await $.session.start(START)
-  await $.command.run({ ...TYPED, command: 'cache-keeper', args: 'off' })
+  await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'off' })
   await turn($)
   expect(w.statuses.at(-1)).toBeUndefined()
   await clock.advance(240_000)
   expect(w.ran).toEqual([])
 
-  await $.command.run({ ...TYPED, command: 'cache-keeper', args: 'on' })
+  await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'on' })
   expect(w.statuses.at(-1)).toMatch(/^soon → /)
 })
 
@@ -668,7 +668,7 @@ test('別的 session 重新打開提醒：關著時排的 timer 到點就會提�
   await $.session.start(START)
   await turn($)
   await clock.advance(100_000)
-  // 另一個 session 執行了 /cache-keeper on
+  // 另一個 session 執行了 /cache-reminder on
   w.store.set('enabled', { value: true, version: 2 })
   await clock.advance(140_000)
   expect(w.ran.length).toBe(1)
@@ -679,9 +679,9 @@ test('set speaker／message 改變提醒的指令與文字', async ($, on) => {
   const w = world(on, clock.sleep)
 
   await $.session.start(START)
-  await $.command.run({ ...TYPED, command: 'cache-keeper', args: 'set speaker say -v Meijia' })
-  await $.command.run({ ...TYPED, command: 'cache-keeper', args: 'set message {project}：還剩 {remaining}，TTL {ttl}' })
-  await $.command.run({ ...TYPED, command: 'cache-keeper', args: 'test' })
+  await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'set speaker say -v Meijia' })
+  await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'set message {project}：還剩 {remaining}，TTL {ttl}' })
+  await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'test' })
   expect(w.ran).toEqual([{ argv: ['say', '-v', 'Meijia'], stdin: 'app：還剩 60 秒，TTL ' }])
 })
 
@@ -692,11 +692,11 @@ test('設定寫不進 store：回報未儲存，之後可以重試', async ($, o
   await $.session.start(START)
   w.failWrites = true
   for (const args of ['off', 'set soon5m 30', 'set speaker say', 'set message 嗨']) {
-    const { text } = await $.command.run({ ...TYPED, command: 'cache-keeper', args })
+    const { text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args })
     expect(text).toMatch(/Not saved/)
   }
   w.failWrites = false
-  const { text } = await $.command.run({ ...TYPED, command: 'cache-keeper', args: 'off' })
+  const { text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'off' })
   expect(text).toMatch(/reminders: off/)
   expect(w.store.get('enabled')?.value).toBe(false)
 })
@@ -807,7 +807,7 @@ test('list：列出各 session，用版本比對清掉過期與太舊的項目',
 
   await $.session.start(START)
   await turn($)
-  const { text } = await $.command.run({ ...TYPED, command: 'cache-keeper', args: 'list' })
+  const { text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'list' })
 
   expect(text).toMatch(/→ session-/)
   expect(text).toMatch(/other-se\s+idle\s+1h/)
@@ -835,7 +835,7 @@ test('list：讀取後擁有者剛好更新了，就不刪', async ($, on) => {
   }
 
   await $.session.start(START)
-  const { text } = await $.command.run({ ...TYPED, command: 'cache-keeper', args: 'list' })
+  const { text } = await $.command.run({ ...TYPED, command: 'cache-reminder', args: 'list' })
   expect(text).not.toMatch(/removed/)
   expect((w.store.get('s:revived')?.value as Entry).updatedAt).toBe(now)
 })

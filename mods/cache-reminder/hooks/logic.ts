@@ -1,4 +1,4 @@
-// cache-keeper 的純函式：TTL 判斷、顯示狀態、清除規則、文字格式。不碰 `$`，方便單獨測試。
+// cache-reminder 的純函式：TTL 判斷、顯示狀態、清除規則、文字格式。不碰 `$`，方便單獨測試。
 
 /** 快取的存活時間。 */
 export type Ttl = '5m' | '1h'
@@ -338,7 +338,7 @@ export function isEntry(value: unknown): value is Entry {
   )
 }
 
-/** `/cache-keeper list` 的一列。 */
+/** `/cache-reminder list` 的一列。 */
 export function listRow(entry: Entry, now: number, settings: Settings, isSelf: boolean): string {
   const state = displayState(entry, now, settings)
   const expires = expiresAt(entry)
