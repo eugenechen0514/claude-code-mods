@@ -1,0 +1,76 @@
+# cache-keeper
+
+[English](README.md) | 繁體中文
+
+Claude Code 會為每個對話保留 prompt cache。Claude 停下後如果太久沒回話，快取就會失效，下一則訊息得重新寫入整段 context，比較慢也比較貴。
+
+cache-keeper 會在快取失效前、而且輪到你的時候，用語音提醒你（預設是 macOS 的 `say`）。它也能列出這台電腦上每個 session 的快取何時到期。
+
+Claude Code 內建的 `/usage` 可以查看快取現在是否有效。這個 mod 多了主動提醒，以及跨 session 的列表。
+
+需要 Claude Code **2.1.348** 以上。
+
+## 安裝
+
+```
+/plugin install cache-keeper --marketplace eugenechen0514/claude-code-mods
+```
+
+## 運作方式
+
+- **從什麼時候開始算**：快取的壽命從主對話每次請求「發出」時開始算，不是從回覆結束算。有請求讀到快取，就會重新計時。
+- **5 分鐘還是 1 小時**：mod 從每次請求的 usage 判斷。用 Claude 訂閱方案時，主對話通常是 1 小時；用 API key，或訂閱方案開始動用額外用量時，是 5 分鐘。同一次請求兩種都有寫入時，以較短的為準。
+- **輪到你**：回合結束了，或有對話框在等你，例如權限確認、Claude 問你問題、等你核准計畫。Claude 還在工作時不提醒，因為你還沒有事可做。
+- **什麼時候提醒**：5 分鐘的快取在到期前 60 秒提醒，1 小時的在到期前 5 分鐘提醒。同一個到期時間只提醒一次。如果到了提醒時間 Claude 還在工作，之後在快取失效前輪到你時，會立刻提醒。
+- **哪些 session**：只有互動 session（不含 `-p` 和 SDK），而且 context 至少要 20,000 tokens。context 小的話，重新寫入很便宜。
+
+## 指令
+
+| 指令 | 作用 |
+| --- | --- |
+| `/cache-keeper` 或 `/cache-keeper list` | 列出每個 session 的狀態、TTL、到期時刻，同時清掉舊的項目 |
+| `/cache-keeper on` / `off` | 開關提醒，套用到這台電腦上的所有 session |
+| `/cache-keeper test` | 用目前的設定立刻提醒一次 |
+| `/cache-keeper mute` | 這個 session 在你下一則訊息之前都不提醒 |
+| `/cache-keeper set speaker <argv…>` | 從 stdin 讀入提醒文字的指令（預設 `say -r 180`） |
+| `/cache-keeper set message <text>` | 要唸的內容（預設 `{project} 快取剩 {remaining}`） |
+| `/cache-keeper set soon5m <秒>` | 5 分鐘的快取在到期前幾秒提醒（預設 60） |
+| `/cache-keeper set soon1h <秒>` | 1 小時的快取在到期前幾秒提醒（預設 300） |
+| `/cache-keeper set minContext <tokens>` | context 小於這個值的 session 不提醒（預設 20000） |
+
+提醒文字可以用的變數：`{project}`（session 所在資料夾的名稱）、`{session}`（session id 前 8 碼）、`{remaining}`（例如 `60 秒`、`5 分鐘`）、`{ttl}`（`5m` 或 `1h`）。
+
+speaker 以空白切開，不支援引號。提醒文字會從 stdin 傳入，所以任何會讀 stdin 的指令都可以用，例如 `say -v Meijia`。
+
+設定由這台電腦上的所有 session 共用。
+
+## 狀態列
+
+顯示這個 session 的狀態，以及快取的到期時刻：
+
+| 顯示 | 意思 |
+| --- | --- |
+| `wait` | Claude 正在工作 |
+| `idle → 10:42` | 輪到你，快取在 10:42 到期 |
+| `soon → 10:42` | 輪到你，快取快要到期了 |
+| `expired` | 快取已失效 |
+| （空白） | 還沒有快取，或提醒已關閉 |
+
+顯示的是到期時刻而不是倒數，所以只有狀態改變時才會更新。
+
+## 已知限制
+
+- **到期時間是上限**：換 model、改 effort、開 fast mode、MCP server 或 plugin 有變動、compact，都會讓下一個請求提早讀不到快取。
+- **提醒可能偏早**：讀同一段 prompt 的背景請求（例如 prompt suggestion）可能已經延長了快取，但 mod 看不到這些請求。
+- **背景工作**：回合結束了，但還有背景 agent 或 `/loop` 之後會讓 Claude 繼續工作時，mod 仍然算輪到你，照樣提醒。
+- **開發版和安裝版的設定分開**：用 `--plugin-dir` 載入的和從 marketplace 安裝的，各自有自己的 store，列表也互相看不到。
+- **和 saymend-voice 一起用**：saymend-voice 在聽寫時，提醒的聲音可能會被當成你在說話。
+
+## 開發
+
+```
+claude plugin validate mods/cache-keeper
+claude plugin test mods/cache-keeper
+```
+
+在 session 裡試用：`claude --plugin-dir mods/cache-keeper`。設計細節和各項決定背後的測試，寫在 [`docs/specs/cache-keeper.md`](../../docs/specs/cache-keeper.md)。

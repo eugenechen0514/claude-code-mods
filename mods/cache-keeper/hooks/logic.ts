@@ -1,0 +1,253 @@
+// cache-keeper 的純函式：TTL 判斷、顯示狀態、清除規則、文字格式。不碰 `$`，方便單獨測試。
+
+/** 快取的存活時間。 */
+export type Ttl = '5m' | '1h'
+
+export const TTL_MS: Record<Ttl, number> = { '5m': 300_000, '1h': 3_600_000 }
+
+/** 一個主對話 step 回報的 usage（`TurnUsage` 中本 mod 用到的欄位）。 */
+export type StepUsage = {
+  input_tokens: number
+  output_tokens: number
+  cache_read_input_tokens: number
+  cache_creation_input_tokens: number
+  ephemeral_5m_input_tokens?: number
+  ephemeral_1h_input_tokens?: number
+}
+
+/**
+ * 從一個 step 的 usage 判斷這次請求之後的快取 TTL。
+ * 回傳 `null` 表示這次請求完全沒用到快取（不倒數）。
+ *
+ * 規則與引擎對 `AgentRequest.cacheTtl` 的定義一致：
+ * 同時寫入 5m 和 1h 時取較短的；只讀沒寫時沿用上一次寫入的 TTL；
+ * 有寫入但 provider 沒回報 TTL 時當 5m；沒有前例時保守用 5m。
+ */
+export function decideTtl(usage: StepUsage, previous: Ttl | undefined): Ttl | null {
+  const created = usage.cache_creation_input_tokens
+  const read = usage.cache_read_input_tokens
+  if (created === 0 && read === 0) {
+    return null
+  }
+  if (created > 0) {
+    const fiveMin = usage.ephemeral_5m_input_tokens ?? 0
+    const oneHour = usage.ephemeral_1h_input_tokens ?? 0
+    if (fiveMin > 0) {
+      return '5m'
+    }
+    if (oneHour > 0) {
+      return '1h'
+    }
+    // 有寫入但沒說寫了多久
+    return '5m'
+  }
+  // 只讀沒寫：快取的壽命沿用上一次寫入時給的
+  return previous ?? '5m'
+}
+
+/** 下一個請求會重送的 context 大小（tokens）。 */
+export function contextTokens(usage: StepUsage): number {
+  return (
+    usage.input_tokens +
+    usage.cache_read_input_tokens +
+    usage.cache_creation_input_tokens +
+    usage.output_tokens
+  )
+}
+
+/** 存在 `$.store` 的一筆項目：只存事實，顯示狀態由讀的人自己算。 */
+export type Entry = {
+  sessionId: string
+  cwd: string
+  /** 最近一次主對話請求的發出時間（毫秒）；沒有快取時鐘時不存在 */
+  lastRequestAt?: number
+  ttl?: Ttl
+  /** 是否輪到使用者（主回合已結束，或有對話框在等人） */
+  awaiting: boolean
+  muted: boolean
+  updatedAt: number
+}
+
+export type DisplayState = 'wait' | 'idle' | 'soon' | 'expired' | 'none'
+
+/** 使用者可調的設定（存在 `$.store`，所有 session 共用）。 */
+export type Settings = {
+  enabled: boolean
+  speaker: string[]
+  message: string
+  /** 5m TTL 時，到期前幾秒進入 soon */
+  soon5m: number
+  /** 1h TTL 時，到期前幾秒進入 soon */
+  soon1h: number
+  /** context 小於這個值（tokens）就不提醒 */
+  minContext: number
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  enabled: true,
+  speaker: ['say', '-r', '180'],
+  message: '{project} 快取剩 {remaining}',
+  soon5m: 60,
+  soon1h: 300,
+  minContext: 20_000,
+}
+
+/** 把 store 裡讀到的值整理成設定；型別不對的值改用預設。 */
+export function toSettings(raw: Partial<Record<keyof Settings, unknown>>): Settings {
+  const num = (v: unknown, fallback: number) =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback
+  const speaker =
+    Array.isArray(raw.speaker) &&
+    raw.speaker.length > 0 &&
+    raw.speaker.every(s => typeof s === 'string' && s !== '')
+      ? (raw.speaker as string[])
+      : DEFAULT_SETTINGS.speaker
+
+  return {
+    enabled: raw.enabled !== false,
+    speaker,
+    message:
+      typeof raw.message === 'string' && raw.message.trim() !== ''
+        ? raw.message
+        : DEFAULT_SETTINGS.message,
+    soon5m: num(raw.soon5m, DEFAULT_SETTINGS.soon5m),
+    soon1h: num(raw.soon1h, DEFAULT_SETTINGS.soon1h),
+    minContext: num(raw.minContext, DEFAULT_SETTINGS.minContext),
+  }
+}
+
+/** 快取何時到期；沒有快取時鐘時回傳 undefined。 */
+export function expiresAt(clock: { lastRequestAt?: number; ttl?: Ttl }): number | undefined {
+  if (clock.lastRequestAt === undefined || clock.ttl === undefined) {
+    return undefined
+  }
+
+  return clock.lastRequestAt + TTL_MS[clock.ttl]
+}
+
+/** 到期前多久（毫秒）進入 soon。 */
+export function soonMs(ttl: Ttl, settings: Pick<Settings, 'soon5m' | 'soon1h'>): number {
+  return (ttl === '1h' ? settings.soon1h : settings.soon5m) * 1000
+}
+
+/**
+ * 推算顯示狀態。running 時一律是 wait，不論快取是否已過期：
+ * 避免其他 session 的列表把還在跑的 session 誤判成 expired。
+ */
+export function displayState(
+  entry: Pick<Entry, 'lastRequestAt' | 'ttl' | 'awaiting'>,
+  now: number,
+  settings: Pick<Settings, 'soon5m' | 'soon1h'>,
+): DisplayState {
+  if (!entry.awaiting) {
+    return 'wait'
+  }
+  const expires = expiresAt(entry)
+  if (expires === undefined || entry.ttl === undefined) {
+    return 'none'
+  }
+  if (now >= expires) {
+    return 'expired'
+  }
+  if (now >= expires - soonMs(entry.ttl, settings)) {
+    return 'soon'
+  }
+
+  return 'idle'
+}
+
+/** 過期後再留多久才從列表移除。 */
+export const KEEP_AFTER_EXPIRED_MS = 3_600_000
+/** 多久沒更新就當成 session 已經不在（例如 crash）。 */
+export const STALE_MS = 2 * 3_600_000
+
+/** 讀列表時要不要順手清掉這筆項目。 */
+export function shouldPrune(entry: Entry, now: number): boolean {
+  if (now - entry.updatedAt > STALE_MS) {
+    return true
+  }
+  const expires = expiresAt(entry)
+
+  return entry.awaiting && expires !== undefined && expires + KEEP_AFTER_EXPIRED_MS < now
+}
+
+/** 把剩餘時間寫成適合唸出來的中文，例如「60 秒」、「5 分鐘」。 */
+export function formatRemaining(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000))
+  if (seconds < 120) {
+    return `${seconds} 秒`
+  }
+
+  return `${Math.round(seconds / 60)} 分鐘`
+}
+
+/** 毫秒時間戳記轉成本地時間的 HH:MM。 */
+export function formatClock(ms: number): string {
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** 狀態列的文字：顯示到期時刻而非倒數，只在狀態改變時更新。沒有可顯示的就回傳 undefined。 */
+export function statusText(state: DisplayState, expires: number | undefined): string | undefined {
+  switch (state) {
+    case 'wait':
+      return 'wait'
+    case 'idle':
+    case 'soon':
+      return expires === undefined ? undefined : `${state} → ${formatClock(expires)}`
+    case 'expired':
+      return 'expired'
+    case 'none':
+      return undefined
+  }
+}
+
+/** 把範本裡的 `{name}` 換成變數值；不認得的變數原樣保留。 */
+export function expand(template: string, vars: Readonly<Record<string, string>>): string {
+  return template.replace(/\{(\w+)\}/g, (whole, name: string) => vars[name] ?? whole)
+}
+
+/** 路徑的最後一段（資料夾名稱）。 */
+export function baseName(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean)
+
+  return parts[parts.length - 1] ?? path
+}
+
+/** store 裡每個 session 一個 key。 */
+export const ENTRY_PREFIX = 's:'
+
+export function entryKey(sessionId: string): string {
+  return `${ENTRY_PREFIX}${sessionId}`
+}
+
+/** 檢查 store 裡讀到的值是不是一筆項目。 */
+export function isEntry(value: unknown): value is Entry {
+  if (typeof value !== 'object' || value === null) {
+    return false
+  }
+  const v = value as Record<string, unknown>
+
+  return (
+    typeof v.sessionId === 'string' &&
+    typeof v.cwd === 'string' &&
+    typeof v.awaiting === 'boolean' &&
+    typeof v.updatedAt === 'number' &&
+    (v.lastRequestAt === undefined || typeof v.lastRequestAt === 'number') &&
+    (v.ttl === undefined || v.ttl === '5m' || v.ttl === '1h')
+  )
+}
+
+/** `/cache-keeper list` 的一列。 */
+export function listRow(entry: Entry, now: number, settings: Settings, isSelf: boolean): string {
+  const state = displayState(entry, now, settings)
+  const expires = expiresAt(entry)
+  // state 欄已經寫明 expired，這裡只放到期時刻
+  const when = expires === undefined ? '-' : formatClock(expires)
+  const mark = isSelf ? '*' : ' '
+  const muted = entry.muted ? ' muted' : ''
+
+  return `${mark} ${entry.sessionId.slice(0, 8)}  ${state.padEnd(7)} ${(entry.ttl ?? '-').padEnd(3)} ${when.padEnd(7)}  ${baseName(entry.cwd)}${muted}`
+}
