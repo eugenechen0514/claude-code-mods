@@ -10,6 +10,7 @@ A marketplace of Claude Code mods (plugins). Each mod lives in its own folder un
 | --- | --- |
 | [`saymend-voice`](./mods/saymend-voice/README.md) | Use Saymend for local voice input and read Claude's replies aloud with the system voice |
 | [`cache-reminder`](./mods/cache-reminder/README.md) | Says a reminder out loud before the prompt cache expires while it is your turn, and lists when every session's cache expires |
+| [`haptic-nudge`](./mods/haptic-nudge/README.md) | Vibrates the trackpad (through FeelMyMac) when Claude needs you: a permission prompt, a question, or finished work |
 
 ## Installation
 
