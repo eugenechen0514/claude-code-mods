@@ -13,6 +13,11 @@
       "name": "cache-reminder",
       "source": "./mods/cache-reminder",
       "description": "快取快失效、且輪到你回話時，用語音提醒；並列出所有 session 的 prompt cache 何時到期"
+    },
+    {
+      "name": "haptic-nudge",
+      "source": "./mods/haptic-nudge",
+      "description": "Claude 需要你（權限確認、問你問題、回合結束）時，透過 FeelMyMac 讓 trackpad 震動提醒"
     }
   ]
 }
