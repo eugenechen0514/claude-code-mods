@@ -45,7 +45,7 @@ Then run `/haptic` to check that FeelMyMac answers, and `/haptic test` to feel i
 | `chime` | two tones, high then low, like a doorbell (FeelMyMac beta) |
 | `rise` | two tones, low then high (FeelMyMac beta) |
 
-`chime` and `rise` make the trackpad vibrate at a pitch, so you may also hear them faintly.
+`chime` and `rise` make the trackpad vibrate at a pitch, so you may also hear them faintly. They use FeelMyMac's beta tones API: if FeelMyMac rejects them (say a later version changes or removes tones), the mod vibrates with `taps` for waits or `knock` for finished work instead, and `/haptic` shows why.
 
 ## Commands
 

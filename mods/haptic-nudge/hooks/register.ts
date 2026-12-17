@@ -24,6 +24,7 @@ import {
   decide,
   describe,
   effect,
+  fallbackFor,
   isStyle,
   parseSecondsOrOff,
   toSettings,
@@ -102,8 +103,11 @@ function styleOf(kind: Kind, settings: Settings): Style {
   return kind === 'attention' ? settings.attentionStyle : settings.doneStyle
 }
 
-/** 用一個風格震一次；成功回傳 `undefined`，失敗回傳原因（不丟例外）。 */
-async function vibrate($: EngineInterface, style: Style, intensity: number): Promise<string | undefined> {
+/** 一次播放的結果：`error` 是失敗原因；`isUnreachable` 表示連不到 API（改用別的風格也沒用）。 */
+type Played = { error?: string; isUnreachable: boolean }
+
+/** 用一個風格震一次，不丟例外。 */
+async function play($: EngineInterface, style: Style, intensity: number): Promise<Played> {
   try {
     const id = await getClientId($)
     for (const call of effect(style, intensity)) {
@@ -117,28 +121,59 @@ async function vibrate($: EngineInterface, style: Style, intensity: number): Pro
         body: JSON.stringify(call.body),
         timeoutMs: TIMEOUT_MS,
       })
-      lastError = res.ok ? undefined : `HTTP ${res.status}: ${res.text.slice(0, 200)}`
-      if (lastError !== undefined) {
-        break
+      if (!res.ok) {
+        return { error: `HTTP ${res.status}: ${res.text.slice(0, 200)}`, isUnreachable: false }
       }
       if (call.afterMs > 0) {
         await $.clock.sleep(call.afterMs)
       }
     }
-  } catch (err) {
-    lastError = `FeelMyMac Local API unreachable (${String(err).slice(0, 200)})`
-  }
-  if (lastError !== undefined) {
-    debug($, `${style}: ${lastError}`)
-  }
 
-  return lastError
+    return { isUnreachable: false }
+  } catch (err) {
+    return { error: `FeelMyMac Local API unreachable (${String(err).slice(0, 200)})`, isUnreachable: true }
+  }
+}
+
+/**
+ * 用一個風格震一次；Beta 風格（chime、rise）被 API 拒絕時，改用穩定的風格再震，
+ * 讓 FeelMyMac 改了或拿掉 tones 時仍然會震。
+ *
+ * @returns 實際震出的風格（`undefined` 表示沒震），以及失敗原因
+ */
+async function vibrate(
+  $: EngineInterface,
+  kind: Kind,
+  style: Style,
+  intensity: number,
+): Promise<{ played?: Style; error?: string }> {
+  const first = await play($, style, intensity)
+  if (first.error === undefined) {
+    lastError = undefined
+
+    return { played: style }
+  }
+  const fallback = first.isUnreachable ? undefined : fallbackFor(style, kind)
+  if (fallback === undefined) {
+    lastError = first.error
+    debug($, `${style}: ${first.error}`)
+
+    return { error: first.error }
+  }
+  const second = await play($, fallback, intensity)
+  lastError =
+    second.error === undefined
+      ? `${style} failed (${first.error}); used ${fallback} instead`
+      : `${style} failed (${first.error}); ${fallback} failed too (${second.error})`
+  debug($, lastError)
+
+  return second.error === undefined ? { played: fallback, error: first.error } : { error: lastError }
 }
 
 /** 等你回應：先震一次，之後依設定在背景每隔一段時間再震，直到不再等你。 */
 async function startAttention($: EngineInterface, settings: Settings): Promise<void> {
   const epoch = ++repeatEpoch
-  await vibrate($, settings.attentionStyle, settings.intensity)
+  await vibrate($, 'attention', settings.attentionStyle, settings.intensity)
   const every = settings.repeatEvery
   if (every === null) {
     return
@@ -149,7 +184,7 @@ async function startAttention($: EngineInterface, settings: Settings): Promise<v
       if (epoch !== repeatEpoch) {
         return
       }
-      await vibrate($, settings.attentionStyle, settings.intensity)
+      await vibrate($, 'attention', settings.attentionStyle, settings.intensity)
     }
   })().catch(err => debug($, `repeat: ${String(err)}`))
 }
@@ -177,7 +212,7 @@ async function onState($: EngineInterface, next: Observed): Promise<void> {
     await startAttention($, settings)
   } else if (decision.action === 'done') {
     stopAttention()
-    await vibrate($, settings.doneStyle, settings.intensity)
+    await vibrate($, 'done', settings.doneStyle, settings.intensity)
   } else if (decision.action === 'stop') {
     stopAttention()
   }
@@ -232,17 +267,22 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
     const settings = await readSettings($)
     const what = rest[0] ?? 'attention'
     let style: Style
+    let kind: Kind = 'attention'
     if (what === 'attention' || what === 'done') {
+      kind = what
       style = styleOf(what, settings)
     } else if (isStyle(what)) {
       style = what
     } else {
       return `test takes attention, done or a style: ${Object.keys(STYLES).join(', ')}`
     }
-    const error = await vibrate($, style, settings.intensity)
+    const { played, error } = await vibrate($, kind, style, settings.intensity)
     const label = style === what ? style : `${what} (${style})`
+    if (played === undefined) {
+      return `failed: ${error ?? 'unknown error'}`
+    }
 
-    return error === undefined ? `vibrated: ${label}` : `failed: ${error}`
+    return played === style ? `vibrated: ${label}` : `${style} failed (${error ?? '?'}); vibrated ${played} instead`
   }
   if (verb === 'styles') {
     return Object.entries(STYLES)

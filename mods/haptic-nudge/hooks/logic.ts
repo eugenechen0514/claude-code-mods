@@ -173,6 +173,21 @@ export function isStyle(v: unknown): v is Style {
   return typeof v === 'string' && Object.hasOwn(STYLES, v)
 }
 
+/** 用到 FeelMyMac Beta 功能（tones）的風格：API 可能改變或移除。 */
+const BETA_STYLES: ReadonlySet<Style> = new Set<Style>(['chime', 'rise'])
+
+/**
+ * Beta 風格失敗時改用的穩定風格：等你用 `taps`，做完用 `knock`（兩者的預設）。
+ * 不是 Beta 風格時回傳 `undefined`，不改用別的。
+ */
+export function fallbackFor(style: Style, kind: Kind): Style | undefined {
+  if (!BETA_STYLES.has(style)) {
+    return undefined
+  }
+
+  return kind === 'done' ? 'knock' : 'taps'
+}
+
 /** 一個風格要送的請求；`intensity` 是整體強度 0–1。 */
 export function effect(style: Style, intensity: number): Call[] {
   const at = (scale: number): number => Math.round(Math.min(1, intensity * scale) * 100) / 100
