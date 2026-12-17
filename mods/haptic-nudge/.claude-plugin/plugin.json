@@ -1,5 +1,5 @@
 {
   "name": "haptic-nudge",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Claude 需要你（權限確認、問你問題、回合結束）時，透過 FeelMyMac 讓 trackpad 震動提醒"
 }

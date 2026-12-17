@@ -33,7 +33,12 @@ export type Settings = {
   attentionStyle: Style
   /** 做完時的風格 */
   doneStyle: Style
+  /** FeelMyMac Local API 的位址（不含結尾的 `/`），例如換了 port 或經過 port forward */
+  endpoint: string
 }
+
+/** FeelMyMac Local API 的預設位址。 */
+export const DEFAULT_ENDPOINT = 'http://127.0.0.1:59723'
 
 export const DEFAULT_SETTINGS: Settings = {
   enabled: true,
@@ -43,6 +48,7 @@ export const DEFAULT_SETTINGS: Settings = {
   repeatTimes: 3,
   attentionStyle: 'taps',
   doneStyle: 'knock',
+  endpoint: DEFAULT_ENDPOINT,
 }
 
 /** 設定值的範圍。 */
@@ -92,8 +98,39 @@ export function toSettings(raw: Record<string, unknown>): Settings {
   if (isStyle(raw.doneStyle)) {
     s.doneStyle = raw.doneStyle
   }
+  const endpoint = parseEndpoint(raw.endpoint)
+  if (endpoint !== undefined) {
+    s.endpoint = endpoint
+  }
 
   return s
+}
+
+/**
+ * 把使用者給的位址整理成 API 的 base URL；不合法時回傳 `undefined`。
+ *
+ * 只收 http／https，可以帶 port 和路徑前綴（例如 reverse proxy 掛在 `/fmm` 底下）；
+ * 不收帳號密碼、query 與 fragment。結尾的 `/` 會拿掉，方便直接接上 `/v1/...`。
+ */
+export function parseEndpoint(v: unknown): string | undefined {
+  if (typeof v !== 'string' || v === '' || /\s/.test(v)) {
+    return undefined
+  }
+  let url: URL
+  try {
+    url = new URL(v)
+  } catch {
+    return undefined
+  }
+  const isHttp = url.protocol === 'http:' || url.protocol === 'https:'
+  if (!isHttp || url.hostname === '' || url.username !== '' || url.password !== '') {
+    return undefined
+  }
+  if (url.search !== '' || url.hash !== '' || v.includes('?') || v.includes('#')) {
+    return undefined
+  }
+
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
 }
 
 function inRange(v: unknown, r: { min: number; max: number }): boolean {
@@ -252,6 +289,10 @@ export function parseSecondsOrOff(
   return word !== undefined && word !== '' && inRange(n, r) ? n : undefined
 }
 
+export function describeEndpoint(endpoint: string): string {
+  return `endpoint: ${endpoint}${endpoint === DEFAULT_ENDPOINT ? ' (default)' : ''}`
+}
+
 export function describe(s: Settings): string {
   return [
     `enabled: ${s.enabled ? 'on' : 'off'}`,
@@ -259,5 +300,6 @@ export function describe(s: Settings): string {
     `done: ${s.doneAfter === null ? 'off' : `after ${s.doneAfter}s of work`}`,
     `repeat: ${s.repeatEvery === null ? 'off' : `every ${s.repeatEvery}s, up to ${s.repeatTimes} times`}`,
     `style: attention ${s.attentionStyle}, done ${s.doneStyle}`,
+    describeEndpoint(s.endpoint),
   ].join('\n')
 }

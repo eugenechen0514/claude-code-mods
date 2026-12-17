@@ -4,6 +4,8 @@
 //   GET  http://127.0.0.1:59723/v1/status     outputAvailable 為 true 才真的能震
 //   POST http://127.0.0.1:59723/v1/sequences  {"steps":[{style,intensity,delayMs},…]}
 //   POST /v1/resonance、/v1/tones           持續震動、音調（風格 pulse／buzz／chime／rise）
+// 位址預設是上面的 http://127.0.0.1:59723，可以用 `/haptic endpoint <url>` 換掉
+// （FeelMyMac 換了 port，或經過 port forward／reverse proxy 時）。
 // 每個 POST 都要帶 `X-FMM-Client: <UUID>`（每個 client 固定一個）。需要付費版、
 // 並在 Settings → Lab 打開「Use Local API」。API 沒開時這個 mod 安靜略過，不影響 Claude。
 //
@@ -15,6 +17,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import {
+  DEFAULT_ENDPOINT,
   LIMITS,
   STYLES,
   type Kind,
@@ -23,15 +26,16 @@ import {
   type Style,
   decide,
   describe,
+  describeEndpoint,
   effect,
   fallbackFor,
   isStyle,
+  parseEndpoint,
   parseSecondsOrOff,
   toSettings,
   uuidV4,
 } from './logic'
 
-const API = 'http://127.0.0.1:59723'
 const CLIENT_NAME = 'Claude Code haptic-nudge'
 const TIMEOUT_MS = 2000
 const SETTING_KEYS = [
@@ -42,6 +46,7 @@ const SETTING_KEYS = [
   'repeatTimes',
   'attentionStyle',
   'doneStyle',
+  'endpoint',
 ] as const
 
 const USAGE = [
@@ -53,6 +58,7 @@ const USAGE = [
   '/haptic intensity <0.1–1>        overall strength (default 0.6)',
   '/haptic done <seconds|off>       vibrate when Claude stops after at least this much work (default 10)',
   '/haptic repeat <seconds|off> [n] while Claude waits on you, vibrate again every N seconds, n times (default 30, 3)',
+  `/haptic endpoint [<url>|default]  where FeelMyMac's Local API listens (default ${DEFAULT_ENDPOINT})`,
 ].join('\n')
 
 // ── 模組狀態（reload 後歸零） ──
@@ -106,12 +112,12 @@ function styleOf(kind: Kind, settings: Settings): Style {
 /** 一次播放的結果：`error` 是失敗原因；`isUnreachable` 表示連不到 API（改用別的風格也沒用）。 */
 type Played = { error?: string; isUnreachable: boolean }
 
-/** 用一個風格震一次，不丟例外。 */
-async function play($: EngineInterface, style: Style, intensity: number): Promise<Played> {
+/** 用一個風格對 `endpoint` 震一次，不丟例外。 */
+async function play($: EngineInterface, endpoint: string, style: Style, intensity: number): Promise<Played> {
   try {
     const id = await getClientId($)
     for (const call of effect(style, intensity)) {
-      const res = await $.http.fetch(`${API}${call.path}`, {
+      const res = await $.http.fetch(`${endpoint}${call.path}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -131,7 +137,10 @@ async function play($: EngineInterface, style: Style, intensity: number): Promis
 
     return { isUnreachable: false }
   } catch (err) {
-    return { error: `FeelMyMac Local API unreachable (${String(err).slice(0, 200)})`, isUnreachable: true }
+    return {
+      error: `FeelMyMac Local API unreachable at ${endpoint} (${String(err).slice(0, 200)})`,
+      isUnreachable: true,
+    }
   }
 }
 
@@ -145,9 +154,10 @@ async function vibrate(
   $: EngineInterface,
   kind: Kind,
   style: Style,
-  intensity: number,
+  settings: Settings,
 ): Promise<{ played?: Style; error?: string }> {
-  const first = await play($, style, intensity)
+  const { endpoint, intensity } = settings
+  const first = await play($, endpoint, style, intensity)
   if (first.error === undefined) {
     lastError = undefined
 
@@ -160,7 +170,7 @@ async function vibrate(
 
     return { error: first.error }
   }
-  const second = await play($, fallback, intensity)
+  const second = await play($, endpoint, fallback, intensity)
   lastError =
     second.error === undefined
       ? `${style} failed (${first.error}); used ${fallback} instead`
@@ -173,7 +183,7 @@ async function vibrate(
 /** 等你回應：先震一次，之後依設定在背景每隔一段時間再震，直到不再等你。 */
 async function startAttention($: EngineInterface, settings: Settings): Promise<void> {
   const epoch = ++repeatEpoch
-  await vibrate($, 'attention', settings.attentionStyle, settings.intensity)
+  await vibrate($, 'attention', settings.attentionStyle, settings)
   const every = settings.repeatEvery
   if (every === null) {
     return
@@ -184,7 +194,7 @@ async function startAttention($: EngineInterface, settings: Settings): Promise<v
       if (epoch !== repeatEpoch) {
         return
       }
-      await vibrate($, 'attention', settings.attentionStyle, settings.intensity)
+      await vibrate($, 'attention', settings.attentionStyle, settings)
     }
   })().catch(err => debug($, `repeat: ${String(err)}`))
 }
@@ -212,15 +222,15 @@ async function onState($: EngineInterface, next: Observed): Promise<void> {
     await startAttention($, settings)
   } else if (decision.action === 'done') {
     stopAttention()
-    await vibrate($, 'done', settings.doneStyle, settings.intensity)
+    await vibrate($, 'done', settings.doneStyle, settings)
   } else if (decision.action === 'stop') {
     stopAttention()
   }
 }
 
-async function apiStatus($: EngineInterface): Promise<string> {
+async function apiStatus($: EngineInterface, endpoint: string): Promise<string> {
   try {
-    const res = await $.http.fetch(`${API}/v1/status`, { timeoutMs: TIMEOUT_MS })
+    const res = await $.http.fetch(`${endpoint}/v1/status`, { timeoutMs: TIMEOUT_MS })
     if (!res.ok) {
       return `FeelMyMac: HTTP ${res.status}`
     }
@@ -229,7 +239,12 @@ async function apiStatus($: EngineInterface): Promise<string> {
 
     return `FeelMyMac: ${isReady ? 'ready' : 'connected, but cannot vibrate now'} (mode ${s.mode ?? '?'}, outputAvailable ${String(s.outputAvailable)}, hapticEnabled ${String(s.hapticEnabled)})`
   } catch {
-    return 'FeelMyMac: not reachable. Open the app and turn on Settings → Lab → "Use Local API" (needs a purchased license).'
+    const hint =
+      endpoint === DEFAULT_ENDPOINT
+        ? ''
+        : ` If FeelMyMac listens somewhere else, set it with /haptic endpoint <url> (or /haptic endpoint default).`
+
+    return `FeelMyMac: not reachable at ${endpoint}. Open the app and turn on Settings → Lab → "Use Local API" (needs a purchased license).${hint}`
   }
 }
 
@@ -249,7 +264,8 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
   const [verb = 'status', ...rest] = args.trim().split(/\s+/).filter(Boolean)
 
   if (verb === 'status') {
-    const lines = [describe(await readSettings($)), await apiStatus($)]
+    const settings = await readSettings($)
+    const lines = [describe(settings), await apiStatus($, settings.endpoint)]
     if (lastError !== undefined) {
       lines.push(`last error: ${lastError}`)
     }
@@ -276,7 +292,7 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
     } else {
       return `test takes attention, done or a style: ${Object.keys(STYLES).join(', ')}`
     }
-    const { played, error } = await vibrate($, kind, style, settings.intensity)
+    const { played, error } = await vibrate($, kind, style, settings)
     const label = style === what ? style : `${what} (${style})`
     if (played === undefined) {
       return `failed: ${error ?? 'unknown error'}`
@@ -337,6 +353,26 @@ async function runCommand($: EngineInterface, args: string): Promise<string> {
 
     return `repeat: ${s.repeatEvery === null ? 'off' : `every ${s.repeatEvery}s, up to ${s.repeatTimes} times`}`
   }
+  if (verb === 'endpoint') {
+    const word = rest[0]
+    if (word === undefined) {
+      const { endpoint } = await readSettings($)
+
+      return `${describeEndpoint(endpoint)}\n${await apiStatus($, endpoint)}`
+    }
+    const endpoint = word === 'default' ? DEFAULT_ENDPOINT : parseEndpoint(word)
+    if (endpoint === undefined || rest.length > 1) {
+      return `endpoint takes default or one http(s) URL without a query, such as ${DEFAULT_ENDPOINT}`
+    }
+    const failed = await save($, 'endpoint', endpoint)
+    if (failed !== undefined) {
+      return failed
+    }
+    // 換了位址，舊位址留下的失敗原因就不再適用
+    lastError = undefined
+
+    return `${describeEndpoint(endpoint)}\n${await apiStatus($, endpoint)}`
+  }
 
   return USAGE
 }
@@ -347,8 +383,10 @@ export const register: Register = on => {
     isInteractive = e.isInteractive
     await $.command.register({
       name: 'haptic',
-      description: 'Trackpad vibrations when Claude needs you: status, on|off, test, style, intensity, done, repeat',
-      argumentHint: '[status|on|off|test [kind|style]|style <kind> <style>|styles|intensity <n>|done <s|off>|repeat <s|off> [n]]',
+      description:
+        'Trackpad vibrations when Claude needs you: status, on|off, test, style, intensity, done, repeat, endpoint',
+      argumentHint:
+        '[status|on|off|test [kind|style]|style <kind> <style>|styles|intensity <n>|done <s|off>|repeat <s|off> [n]|endpoint [<url>|default]]',
       immediate: true,
     })
 

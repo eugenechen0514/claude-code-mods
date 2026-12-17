@@ -59,11 +59,26 @@ Claude 需要你的時候，haptic-nudge 會讓 Mac 的 trackpad 震動提醒你
 | `/haptic intensity <0.1–1>` | 整體強度（預設 0.6） |
 | `/haptic done <秒數\|off>` | Claude 工作至少幾秒後停下來才震（預設 10） |
 | `/haptic repeat <秒數\|off> [次數]` | 等你時每隔幾秒再震一次，最多幾次（預設 30 秒、3 次） |
+| `/haptic endpoint [<url>\|default]` | 顯示或設定 FeelMyMac 本機 API 的位址（預設 `http://127.0.0.1:59723`） |
 
 設定由這台電腦上的所有 session 共用。
+
+### 換掉 API 位址
+
+mod 預設連 `http://127.0.0.1:59723`。FeelMyMac 換了 port，或要透過 port forward、reverse proxy 才連得到時（例如 Claude Code 跑在另一台機器，再把 port 轉回你的 Mac），可以換掉：
+
+```
+/haptic endpoint http://127.0.0.1:8080
+/haptic endpoint https://mac.example.com/fmm
+/haptic endpoint default
+```
+
+- 位址必須是 `http` 或 `https`，可以帶 port 和路徑前綴，不能帶帳號、密碼、query 或 fragment。
+- 設定時會順便確認 FeelMyMac 在那個位址有沒有回應；只打 `/haptic endpoint` 會顯示目前的位址。
+- mod 會把請求連同 client UUID 送到你設定的位址，所以只填你信任的主機。
 
 ## 運作方式
 
 - mod 監看 session 的狀態（`busy`、`waiting` 與在等什麼、`idle`），每次狀態改變時決定要不要震。
-- 它對 `http://127.0.0.1:59723` 送出 `POST /v1/sequences`、`/v1/resonance` 或 `/v1/tones`，並帶上每台電腦固定一個、存在 mod store 裡的 client UUID（`X-FMM-Client`）。
+- 它對設定的位址（沒改過就是 `http://127.0.0.1:59723`）送出 `POST /v1/sequences`、`/v1/resonance` 或 `/v1/tones`，並帶上每台電腦固定一個、存在 mod store 裡的 client UUID（`X-FMM-Client`）。
 - FeelMyMac 的本機 API 沒有驗證：開著的時候，這台 Mac 上的任何程式都能讓 trackpad 震動。
