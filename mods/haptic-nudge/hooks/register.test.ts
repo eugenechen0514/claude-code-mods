@@ -1,7 +1,18 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { DEFAULT_SETTINGS, decide, effect, fallbackFor, needsYou, parseSecondsOrOff, toSettings, uuidV4 } from './logic'
+import {
+  DEFAULT_ENDPOINT,
+  DEFAULT_SETTINGS,
+  decide,
+  effect,
+  fallbackFor,
+  needsYou,
+  parseEndpoint,
+  parseSecondsOrOff,
+  toSettings,
+  uuidV4,
+} from './logic'
 
 // ── 純函式 ──
 
@@ -51,6 +62,7 @@ test('toSettings：不合法的值用預設值', async () => {
       repeatTimes: 5,
       attentionStyle: 'chime',
       doneStyle: 'pulse',
+      endpoint: 'http://localhost:8080/',
     }),
   ).toEqual({
     enabled: false,
@@ -60,7 +72,32 @@ test('toSettings：不合法的值用預設值', async () => {
     repeatTimes: 5,
     attentionStyle: 'chime',
     doneStyle: 'pulse',
+    endpoint: 'http://localhost:8080',
   })
+  expect(toSettings({ endpoint: 'ftp://localhost' }).endpoint).toBe(DEFAULT_ENDPOINT)
+})
+
+test('parseEndpoint：只收 http(s) 位址，拿掉結尾的斜線', async () => {
+  expect(parseEndpoint('http://127.0.0.1:59723')).toBe('http://127.0.0.1:59723')
+  expect(parseEndpoint('http://localhost:8080/')).toBe('http://localhost:8080')
+  expect(parseEndpoint('https://mac.local/fmm/')).toBe('https://mac.local/fmm')
+  expect(parseEndpoint('http://[::1]:59723')).toBe('http://[::1]:59723')
+  for (const bad of [
+    undefined,
+    42,
+    '',
+    'localhost:59723',
+    '127.0.0.1',
+    'ftp://localhost',
+    'http://',
+    'http://user:pw@localhost',
+    'http://localhost/?a=1',
+    'http://localhost/#x',
+    'http://local host',
+    'http://localhost:99999',
+  ]) {
+    expect(parseEndpoint(bad)).toBe(undefined)
+  }
 })
 
 test('effect 與 uuid、參數解析', async () => {
@@ -239,4 +276,53 @@ test('API 連不上時不改用別的風格', async ($, on) => {
 
   const tested = await $.command.run(haptic('test chime'))
   expect(JSON.stringify(tested)).toMatch(/failed: .*unreachable/)
+})
+
+test('/haptic endpoint 換掉 API 位址，default 換回預設', async ($, on) => {
+  mock.clock(on)
+  const w = world(on)
+  await $.session.start(START)
+
+  const shown = await $.command.run(haptic('endpoint'))
+  expect(JSON.stringify(shown)).toMatch(/endpoint: http:\/\/127\.0\.0\.1:59723 \(default\)/)
+
+  const set = await $.command.run(haptic('endpoint http://localhost:8080/fmm/'))
+  expect(JSON.stringify(set)).toMatch(/endpoint: http:\/\/localhost:8080\/fmm\\nFeelMyMac: ready/)
+  expect(w.store.get('endpoint')).toBe('http://localhost:8080/fmm')
+
+  await $.session.state({ status: 'busy' })
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  expect(w.sent.map(s => s.url)).toEqual(['http://localhost:8080/fmm/v1/sequences'])
+  const status = await $.command.run(haptic('status'))
+  expect(JSON.stringify(status)).toMatch(/endpoint: http:\/\/localhost:8080\/fmm\\n/)
+
+  for (const bad of ['endpoint localhost:8080', 'endpoint ftp://localhost', 'endpoint http://a http://b']) {
+    const refused = await $.command.run(haptic(bad))
+    expect(JSON.stringify(refused)).toMatch(/endpoint takes default or one http\(s\) URL/)
+  }
+  expect(w.store.get('endpoint')).toBe('http://localhost:8080/fmm')
+
+  await $.command.run(haptic('endpoint default'))
+  expect(w.store.get('endpoint')).toBe(DEFAULT_ENDPOINT)
+  await $.command.run(haptic('test'))
+  expect(w.sent.at(-1)!.url).toBe('http://127.0.0.1:59723/v1/sequences')
+})
+
+test('連不上時，錯誤訊息帶出目前的位址；換位址後清掉舊的 last error', async ($, on) => {
+  mock.clock(on)
+  const w = world(on)
+  await $.session.start(START)
+  await $.command.run(haptic('endpoint http://localhost:8080'))
+
+  w.isDown = true
+  const tested = await $.command.run(haptic('test'))
+  expect(JSON.stringify(tested)).toMatch(/unreachable at http:\/\/localhost:8080/)
+  const status = await $.command.run(haptic('status'))
+  expect(JSON.stringify(status)).toMatch(/not reachable at http:\/\/localhost:8080.*\/haptic endpoint default/)
+  expect(JSON.stringify(status)).toMatch(/last error/)
+
+  w.isDown = false
+  await $.command.run(haptic('endpoint default'))
+  const after = await $.command.run(haptic('status'))
+  expect(JSON.stringify(after)).not.toMatch(/last error/)
 })

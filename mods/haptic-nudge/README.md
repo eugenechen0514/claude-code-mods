@@ -59,11 +59,26 @@ Then run `/haptic` to check that FeelMyMac answers, and `/haptic test` to feel i
 | `/haptic intensity <0.1–1>` | overall strength (default 0.6) |
 | `/haptic done <seconds\|off>` | vibrate when Claude stops after at least this much work (default 10) |
 | `/haptic repeat <seconds\|off> [times]` | while Claude waits, vibrate again every N seconds, up to `times` (default 30, 3) |
+| `/haptic endpoint [<url>\|default]` | show or set where FeelMyMac's local API listens (default `http://127.0.0.1:59723`) |
 
 Settings are shared by every session on this machine.
+
+### A different API endpoint
+
+By default the mod talks to `http://127.0.0.1:59723`. Change it when FeelMyMac listens on another port, or when you reach it through a port forward or a reverse proxy (say Claude Code runs on another machine and you forward a port back to your Mac):
+
+```
+/haptic endpoint http://127.0.0.1:8080
+/haptic endpoint https://mac.example.com/fmm
+/haptic endpoint default
+```
+
+- The URL must be `http` or `https`. It may carry a port and a path prefix, but no user name, password, query or fragment.
+- Setting it also checks that FeelMyMac answers there, and `/haptic endpoint` alone shows the current one.
+- The mod sends its requests, with the client UUID, to whatever you set: only point it at a host you trust.
 
 ## How it works
 
 - The mod watches the session's state (`busy`, `waiting` and what it waits on, `idle`) and decides from each change.
-- It sends `POST /v1/sequences`, `/v1/resonance` or `/v1/tones` to `http://127.0.0.1:59723`, with one client UUID kept per machine in the mod's store (`X-FMM-Client`).
+- It sends `POST /v1/sequences`, `/v1/resonance` or `/v1/tones` to the endpoint (`http://127.0.0.1:59723` unless you changed it), with one client UUID kept per machine in the mod's store (`X-FMM-Client`).
 - FeelMyMac's local API has no authentication: while it is on, any program on your Mac can make the trackpad vibrate.
