@@ -45,7 +45,7 @@ Claude 需要你的時候，haptic-nudge 會讓 Mac 的 trackpad 震動提醒你
 | `chime` | 一高一低兩個音，像門鈴（FeelMyMac Beta） |
 | `rise` | 一低一高兩個音（FeelMyMac Beta） |
 
-`chime` 和 `rise` 是用特定音高讓 trackpad 震動，可能會聽到一點聲音。
+`chime` 和 `rise` 是用特定音高讓 trackpad 震動，可能會聽到一點聲音。這兩種用的是 FeelMyMac 的 Beta tones API：如果被 FeelMyMac 拒絕（例如之後的版本改了或拿掉 tones），「等你」會改用 `taps`、「做完」改用 `knock` 來震，原因可以用 `/haptic` 查看。
 
 ## 指令
 

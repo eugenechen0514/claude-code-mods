@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { DEFAULT_SETTINGS, decide, effect, needsYou, parseSecondsOrOff, toSettings, uuidV4 } from './logic'
+import { DEFAULT_SETTINGS, decide, effect, fallbackFor, needsYou, parseSecondsOrOff, toSettings, uuidV4 } from './logic'
 
 // ── 純函式 ──
 
@@ -87,8 +87,8 @@ test('effect 與 uuid、參數解析', async () => {
 
 type Sent = { url: string; body: unknown; client: string | undefined }
 
-function world(on: On): { sent: Sent[]; store: Map<string, unknown>; isDown: boolean } {
-  const w = { sent: [] as Sent[], store: new Map<string, unknown>(), isDown: false }
+function world(on: On): { sent: Sent[]; store: Map<string, unknown>; isDown: boolean; isToneGone: boolean } {
+  const w = { sent: [] as Sent[], store: new Map<string, unknown>(), isDown: false, isToneGone: false }
   on('store.get', (_, e) => ({ value: w.store.get(e.key) }))
   on('store.set', (_, e) => {
     w.store.set(e.key, e.value)
@@ -98,6 +98,9 @@ function world(on: On): { sent: Sent[]; store: Map<string, unknown>; isDown: boo
   on('http.fetch', (_, e) => {
     if (w.isDown) {
       throw new Error('connect ECONNREFUSED')
+    }
+    if (w.isToneGone && e.url.endsWith('/v1/tones')) {
+      return { value: { status: 404, ok: false, headers: {}, text: '{"error":"not_found"}' } }
     }
     if (e.url.endsWith('/v1/status')) {
       return { value: { status: 200, ok: true, headers: {}, text: '{"outputAvailable":true,"hapticEnabled":true,"mode":"localAPI"}' } }
@@ -202,4 +205,38 @@ test('/haptic off 之後不震；API 連不上時 test 回報原因', async ($, 
   w.isDown = true
   const result = await $.command.run(haptic('test'))
   expect(JSON.stringify(result)).toMatch(/unreachable/)
+})
+
+test('fallbackFor：只有 Beta 風格會改用穩定風格', async () => {
+  expect(fallbackFor('chime', 'attention')).toBe('taps')
+  expect(fallbackFor('rise', 'done')).toBe('knock')
+  expect(fallbackFor('pulse', 'attention')).toBe(undefined)
+})
+
+test('tones 被拒絕時改用 taps 震，並在 /haptic 留下原因', async ($, on) => {
+  mock.clock(on)
+  const w = world(on)
+  w.isToneGone = true
+  await $.session.start(START)
+
+  await $.command.run(haptic('style attention chime'))
+  await $.session.state({ status: 'busy' })
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  expect(w.sent.map(s => s.url.replace('http://127.0.0.1:59723', ''))).toEqual(['/v1/sequences'])
+  expect(w.sent[0]!.body).toEqual(effect('taps', S.intensity)[0]!.body)
+
+  const tested = await $.command.run(haptic('test chime'))
+  expect(JSON.stringify(tested)).toMatch(/chime failed .*vibrated taps instead/)
+  const status = await $.command.run(haptic('status'))
+  expect(JSON.stringify(status)).toMatch(/used taps instead/)
+})
+
+test('API 連不上時不改用別的風格', async ($, on) => {
+  mock.clock(on)
+  const w = world(on)
+  w.isDown = true
+  await $.session.start(START)
+
+  const tested = await $.command.run(haptic('test chime'))
+  expect(JSON.stringify(tested)).toMatch(/failed: .*unreachable/)
 })
