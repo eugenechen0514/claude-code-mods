@@ -33,11 +33,11 @@ export type Settings = {
   attentionStyle: Style
   /** 做完時的風格 */
   doneStyle: Style
-  /** FeelMyMac Local API 的位址（不含結尾的 `/`），例如換了 port 或經過 port forward */
+  /** Feel My Mac Local API 的位址（不含結尾的 `/`），例如換了 port 或經過 port forward */
   endpoint: string
 }
 
-/** FeelMyMac Local API 的預設位址。 */
+/** Feel My Mac Local API 的預設位址。 */
 export const DEFAULT_ENDPOINT = 'http://127.0.0.1:59723'
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -46,8 +46,8 @@ export const DEFAULT_SETTINGS: Settings = {
   doneAfter: 10,
   repeatEvery: 30,
   repeatTimes: 3,
-  attentionStyle: 'taps',
-  doneStyle: 'knock',
+  attentionStyle: 'buzz',
+  doneStyle: 'taps',
   endpoint: DEFAULT_ENDPOINT,
 }
 
@@ -187,10 +187,10 @@ export function decide(
   return { action: 'stop' }
 }
 
-/** FeelMyMac `POST /v1/sequences` 的一步。 */
+/** Feel My Mac `POST /v1/sequences` 的一步。 */
 export type Step = { style: 'crisp' | 'natural' | 'soft'; intensity: number; delayMs: number }
 
-/** 送給 FeelMyMac 的一個請求，送出後等 `afterMs` 毫秒再送下一個。 */
+/** 送給 Feel My Mac 的一個請求，送出後等 `afterMs` 毫秒再送下一個。 */
 export type Call = { path: string; body: Record<string, unknown>; afterMs: number }
 
 /** 可選的風格，以及給人看的說明。 */
@@ -210,11 +210,11 @@ export function isStyle(v: unknown): v is Style {
   return typeof v === 'string' && Object.hasOwn(STYLES, v)
 }
 
-/** 用到 FeelMyMac Beta 功能（tones）的風格：API 可能改變或移除。 */
+/** 用到 Feel My Mac Beta 功能（tones）的風格：API 可能改變或移除。 */
 const BETA_STYLES: ReadonlySet<Style> = new Set<Style>(['chime', 'rise'])
 
 /**
- * Beta 風格失敗時改用的穩定風格：等你用 `taps`，做完用 `knock`（兩者的預設）。
+ * Beta 風格失敗時改用的穩定風格：等你用 `buzz`，做完用 `taps`（兩者的預設）。
  * 不是 Beta 風格時回傳 `undefined`，不改用別的。
  */
 export function fallbackFor(style: Style, kind: Kind): Style | undefined {
@@ -222,7 +222,7 @@ export function fallbackFor(style: Style, kind: Kind): Style | undefined {
     return undefined
   }
 
-  return kind === 'done' ? 'knock' : 'taps'
+  return kind === 'done' ? 'taps' : 'buzz'
 }
 
 /** 一個風格要送的請求；`intensity` 是整體強度 0–1。 */

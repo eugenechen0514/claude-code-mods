@@ -178,7 +178,7 @@ test('權限確認時震 attention，之後每 30 秒再震，回應後停', asy
   await $.session.state({ status: 'busy' })
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
   expect(w.sent.length).toBe(1)
-  expect(w.sent[0]!.url).toBe('http://127.0.0.1:59723/v1/sequences')
+  expect(w.sent[0]!.url).toBe('http://127.0.0.1:59723/v1/resonance')
   expect(w.sent[0]!.client).toBe(w.store.get('clientId'))
 
   await clock.advance(30_000)
@@ -203,7 +203,7 @@ test('工作 10 秒以上才在結束時震 done', async ($, on) => {
   await clock.advance(12_000)
   await $.session.state({ status: 'idle' })
   expect(w.sent.length).toBe(1)
-  expect(w.sent[0]!.body).toEqual(effect('knock', S.intensity)[0]!.body)
+  expect(w.sent[0]!.body).toEqual(effect('taps', S.intensity)[0]!.body)
 })
 
 test('/haptic style 換掉做完的風格；音調風格依序送出兩個音', async ($, on) => {
@@ -245,12 +245,12 @@ test('/haptic off 之後不震；API 連不上時 test 回報原因', async ($, 
 })
 
 test('fallbackFor：只有 Beta 風格會改用穩定風格', async () => {
-  expect(fallbackFor('chime', 'attention')).toBe('taps')
-  expect(fallbackFor('rise', 'done')).toBe('knock')
+  expect(fallbackFor('chime', 'attention')).toBe('buzz')
+  expect(fallbackFor('rise', 'done')).toBe('taps')
   expect(fallbackFor('pulse', 'attention')).toBe(undefined)
 })
 
-test('tones 被拒絕時改用 taps 震，並在 /haptic 留下原因', async ($, on) => {
+test('tones 被拒絕時改用 buzz 震，並在 /haptic 留下原因', async ($, on) => {
   mock.clock(on)
   const w = world(on)
   w.isToneGone = true
@@ -259,13 +259,13 @@ test('tones 被拒絕時改用 taps 震，並在 /haptic 留下原因', async ($
   await $.command.run(haptic('style attention chime'))
   await $.session.state({ status: 'busy' })
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
-  expect(w.sent.map(s => s.url.replace('http://127.0.0.1:59723', ''))).toEqual(['/v1/sequences'])
-  expect(w.sent[0]!.body).toEqual(effect('taps', S.intensity)[0]!.body)
+  expect(w.sent.map(s => s.url.replace('http://127.0.0.1:59723', ''))).toEqual(['/v1/resonance'])
+  expect(w.sent[0]!.body).toEqual(effect('buzz', S.intensity)[0]!.body)
 
   const tested = await $.command.run(haptic('test chime'))
-  expect(JSON.stringify(tested)).toMatch(/chime failed .*vibrated taps instead/)
+  expect(JSON.stringify(tested)).toMatch(/chime failed .*vibrated buzz instead/)
   const status = await $.command.run(haptic('status'))
-  expect(JSON.stringify(status)).toMatch(/used taps instead/)
+  expect(JSON.stringify(status)).toMatch(/used buzz instead/)
 })
 
 test('API 連不上時不改用別的風格', async ($, on) => {
@@ -287,12 +287,12 @@ test('/haptic endpoint 換掉 API 位址，default 換回預設', async ($, on) 
   expect(JSON.stringify(shown)).toMatch(/endpoint: http:\/\/127\.0\.0\.1:59723 \(default\)/)
 
   const set = await $.command.run(haptic('endpoint http://localhost:8080/fmm/'))
-  expect(JSON.stringify(set)).toMatch(/endpoint: http:\/\/localhost:8080\/fmm\\nFeelMyMac: ready/)
+  expect(JSON.stringify(set)).toMatch(/endpoint: http:\/\/localhost:8080\/fmm\\nFeel My Mac: ready/)
   expect(w.store.get('endpoint')).toBe('http://localhost:8080/fmm')
 
   await $.session.state({ status: 'busy' })
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
-  expect(w.sent.map(s => s.url)).toEqual(['http://localhost:8080/fmm/v1/sequences'])
+  expect(w.sent.map(s => s.url)).toEqual(['http://localhost:8080/fmm/v1/resonance'])
   const status = await $.command.run(haptic('status'))
   expect(JSON.stringify(status)).toMatch(/endpoint: http:\/\/localhost:8080\/fmm\\n/)
 
@@ -305,7 +305,7 @@ test('/haptic endpoint 換掉 API 位址，default 換回預設', async ($, on) 
   await $.command.run(haptic('endpoint default'))
   expect(w.store.get('endpoint')).toBe(DEFAULT_ENDPOINT)
   await $.command.run(haptic('test'))
-  expect(w.sent.at(-1)!.url).toBe('http://127.0.0.1:59723/v1/sequences')
+  expect(w.sent.at(-1)!.url).toBe('http://127.0.0.1:59723/v1/resonance')
 })
 
 test('連不上時，錯誤訊息帶出目前的位址；換位址後清掉舊的 last error', async ($, on) => {
