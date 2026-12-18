@@ -1,11 +1,11 @@
-// haptic-nudge：Claude 需要你的時候，透過 FeelMyMac 的 Local API 讓 trackpad 震動。
+// haptic-nudge：Claude 需要你的時候，透過 Feel My Mac 的 Local API 讓 trackpad 震動。
 //
-// FeelMyMac（https://feelmymac.thehighjack.it/developers/）在本機開一個 HTTP API：
+// Feel My Mac（https://feelmymac.thehighjack.it/developers/）在本機開一個 HTTP API：
 //   GET  http://127.0.0.1:59723/v1/status     outputAvailable 為 true 才真的能震
 //   POST http://127.0.0.1:59723/v1/sequences  {"steps":[{style,intensity,delayMs},…]}
 //   POST /v1/resonance、/v1/tones           持續震動、音調（風格 pulse／buzz／chime／rise）
 // 位址預設是上面的 http://127.0.0.1:59723，可以用 `/haptic endpoint <url>` 換掉
-// （FeelMyMac 換了 port，或經過 port forward／reverse proxy 時）。
+// （Feel My Mac 換了 port，或經過 port forward／reverse proxy 時）。
 // 每個 POST 都要帶 `X-FMM-Client: <UUID>`（每個 client 固定一個）。需要付費版、
 // 並在 Settings → Lab 打開「Use Local API」。API 沒開時這個 mod 安靜略過，不影響 Claude。
 //
@@ -50,15 +50,15 @@ const SETTING_KEYS = [
 ] as const
 
 const USAGE = [
-  '/haptic                          show settings and whether FeelMyMac can vibrate',
+  '/haptic                          show settings and whether Feel My Mac can vibrate',
   '/haptic on|off                   turn the vibrations on or off (every session)',
   '/haptic test [attention|done|<style>]  vibrate once now',
-  '/haptic style attention|done <style>    pick the style for each (default: attention taps, done knock)',
+  '/haptic style attention|done <style>    pick the style for each (default: attention buzz, done taps)',
   '/haptic styles                   list the styles',
   '/haptic intensity <0.1–1>        overall strength (default 0.6)',
   '/haptic done <seconds|off>       vibrate when Claude stops after at least this much work (default 10)',
   '/haptic repeat <seconds|off> [n] while Claude waits on you, vibrate again every N seconds, n times (default 30, 3)',
-  `/haptic endpoint [<url>|default]  where FeelMyMac's Local API listens (default ${DEFAULT_ENDPOINT})`,
+  `/haptic endpoint [<url>|default]  where Feel My Mac's Local API listens (default ${DEFAULT_ENDPOINT})`,
 ].join('\n')
 
 // ── 模組狀態（reload 後歸零） ──
@@ -138,7 +138,7 @@ async function play($: EngineInterface, endpoint: string, style: Style, intensit
     return { isUnreachable: false }
   } catch (err) {
     return {
-      error: `FeelMyMac Local API unreachable at ${endpoint} (${String(err).slice(0, 200)})`,
+      error: `Feel My Mac Local API unreachable at ${endpoint} (${String(err).slice(0, 200)})`,
       isUnreachable: true,
     }
   }
@@ -146,7 +146,7 @@ async function play($: EngineInterface, endpoint: string, style: Style, intensit
 
 /**
  * 用一個風格震一次；Beta 風格（chime、rise）被 API 拒絕時，改用穩定的風格再震，
- * 讓 FeelMyMac 改了或拿掉 tones 時仍然會震。
+ * 讓 Feel My Mac 改了或拿掉 tones 時仍然會震。
  *
  * @returns 實際震出的風格（`undefined` 表示沒震），以及失敗原因
  */
@@ -232,19 +232,19 @@ async function apiStatus($: EngineInterface, endpoint: string): Promise<string> 
   try {
     const res = await $.http.fetch(`${endpoint}/v1/status`, { timeoutMs: TIMEOUT_MS })
     if (!res.ok) {
-      return `FeelMyMac: HTTP ${res.status}`
+      return `Feel My Mac: HTTP ${res.status}`
     }
     const s = JSON.parse(res.text) as { outputAvailable?: boolean; hapticEnabled?: boolean; mode?: string }
     const isReady = s.outputAvailable === true && s.hapticEnabled === true
 
-    return `FeelMyMac: ${isReady ? 'ready' : 'connected, but cannot vibrate now'} (mode ${s.mode ?? '?'}, outputAvailable ${String(s.outputAvailable)}, hapticEnabled ${String(s.hapticEnabled)})`
+    return `Feel My Mac: ${isReady ? 'ready' : 'connected, but cannot vibrate now'} (mode ${s.mode ?? '?'}, outputAvailable ${String(s.outputAvailable)}, hapticEnabled ${String(s.hapticEnabled)})`
   } catch {
     const hint =
       endpoint === DEFAULT_ENDPOINT
         ? ''
-        : ` If FeelMyMac listens somewhere else, set it with /haptic endpoint <url> (or /haptic endpoint default).`
+        : ` If Feel My Mac listens somewhere else, set it with /haptic endpoint <url> (or /haptic endpoint default).`
 
-    return `FeelMyMac: not reachable at ${endpoint}. Open the app and turn on Settings → Lab → "Use Local API" (needs a purchased license).${hint}`
+    return `Feel My Mac: not reachable at ${endpoint}. Open the app and turn on Settings → Lab → "Use Local API" (needs a purchased license).${hint}`
   }
 }
 
