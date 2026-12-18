@@ -4,7 +4,8 @@
 
 Claude 需要你的時候，haptic-nudge 會讓 Mac 的 trackpad 震動提醒你：例如請你核准權限、問你問題、提出計畫，或做完一段工作停下來的時候。它透過 [Feel My Mac](https://feelmymac.thehighjack.it/developers/) 的本機 API 控制 trackpad。
 
-haptic-nudge 是獨立開發的整合，不是 Feel My Mac 的官方外掛。
+> [!IMPORTANT]
+> haptic-nudge 是獨立開發的整合，不是 Feel My Mac 的官方外掛。
 
 需要 Claude Code **2.1.351** 以上。
 

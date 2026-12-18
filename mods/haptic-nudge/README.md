@@ -4,7 +4,8 @@ English | [繁體中文](README_tw.md)
 
 haptic-nudge vibrates your Mac's trackpad when Claude needs you: when it asks for a permission, asks you a question or proposes a plan, and when it stops after a stretch of work. It drives the trackpad through the local API of [Feel My Mac](https://feelmymac.thehighjack.it/developers/).
 
-haptic-nudge is an independent integration, not an official Feel My Mac plugin.
+> [!IMPORTANT]
+> haptic-nudge is an independent integration, not an official Feel My Mac plugin.
 
 Requires Claude Code **2.1.351** or later.
 
