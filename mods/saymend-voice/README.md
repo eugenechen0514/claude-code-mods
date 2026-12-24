@@ -111,9 +111,9 @@ A remote connection lets a remote host make your Mac open its microphone and pla
 | `/listen` | Dictate one utterance and send it as soon as you pause |
 | `/listen draft` | Dictate and only fill the prompt box as a draft, without sending |
 | `/saymend`, `/saymend listen [draft]` | The same as `/listen [draft]`; `/saymend` with no arguments dictates and sends |
-| `/saymend off` | Turn voice off in this session (default) |
-| `/saymend read` | In this session, read each reply aloud when it finishes |
-| `/saymend loop` | In this session, after reading a reply, listen automatically and send what you say; say 「停止語音」 ("stop voice") to end the loop |
+| `/saymend off` | Turn voice off in this session (default); `/saymend read off` and `/saymend loop off` do the same |
+| `/saymend read [on]` | In this session, read each reply aloud when it finishes |
+| `/saymend loop [on]` | In this session, after reading a reply, listen automatically and send what you say; say 「停止語音」 ("stop voice") to end the loop |
 | `/saymend autoread <on\|off>` | Start every session in `read` (off by default: a new session starts in `off`) |
 | `/saymend cancel` | Stop reading; while listening, discard the utterance without sending it (the same word as `cancel` in the `saymend` CLI) |
 | `/saymend status` | Show the current mode and settings |
