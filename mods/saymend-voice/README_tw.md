@@ -111,9 +111,9 @@ mod 的程式跑在 Claude Code 所在的那台機器上；麥克風、喇叭和
 | `/listen` | 聽寫一段話，說完停頓後直接送出 |
 | `/listen draft` | 聽寫後只填進輸入框當草稿，不送出 |
 | `/saymend`、`/saymend listen [draft]` | 等同 `/listen [draft]`；`/saymend` 不帶參數就是聽寫並送出 |
-| `/saymend off` | 關閉這個 session 的語音（預設） |
-| `/saymend read` | 這個 session 每次回覆結束後朗讀 |
-| `/saymend loop` | 這個 session 朗讀後自動聆聽，說完自動送出；說「停止語音」可結束迴圈 |
+| `/saymend off` | 關閉這個 session 的語音（預設）；`/saymend read off`、`/saymend loop off` 也一樣 |
+| `/saymend read [on]` | 這個 session 每次回覆結束後朗讀 |
+| `/saymend loop [on]` | 這個 session 朗讀後自動聆聽，說完自動送出；說「停止語音」可結束迴圈 |
 | `/saymend autoread <on\|off>` | 每個 session 一開始就是 `read`（預設關：新 session 從 `off` 開始） |
 | `/saymend cancel` | 中斷朗讀；聆聽中則丟棄這一段，不送出（用詞同 `saymend` CLI 的 `cancel`） |
 | `/saymend status` | 顯示目前的模式與設定 |

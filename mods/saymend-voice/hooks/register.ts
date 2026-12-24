@@ -66,8 +66,8 @@ const USAGE = [
   '  /saymend listen draft             dictate into the prompt box as a draft, without sending',
   'Voice mode (pick one; this session only)',
   '  /saymend off                      do not read replies aloud (default)',
-  '  /saymend read                     read each reply aloud when it finishes',
-  '  /saymend loop                     read the reply, then listen and send what you say',
+  '  /saymend read [on|off]            read each reply aloud when it finishes',
+  '  /saymend loop [on|off]            read the reply, then listen and send what you say',
   'Control',
   '  /saymend cancel                   stop reading; discard the dictation in progress',
   '  /saymend status                   show the mode and every setting',
@@ -762,7 +762,7 @@ export const register: Register = on => {
       description:
         'No argument: dictate one utterance and send it (same as /listen). Voice mode for this session: off, read (read replies aloud), loop (read, then listen and send)',
       argumentHint:
-        '[listen [draft]|off|read|loop|cancel|status|autoread on|off|silence <seconds>|limit <seconds>|bargein on|off|polish on|off|pin on|off|bin <path>|speaker <command>]',
+        '[listen [draft]|off|read [on|off]|loop [on|off]|cancel|status|autoread on|off|silence <seconds>|limit <seconds>|bargein on|off|polish on|off|pin on|off|bin <path>|speaker <command>]',
       immediate: true,
     })
     await $.command.register({
@@ -792,9 +792,15 @@ export const register: Register = on => {
     }
 
     if (verb === 'off' || verb === 'read' || verb === 'loop') {
+      // 其他開關都接受 on｜off，這兩個也要：`read off`、`loop off` 等於 `off`。
+      // 認不得的字不改模式，免得打錯字就開始朗讀或開麥
+      if (verb !== 'off' && !['', 'on', 'off'].includes(value)) {
+        return { text: `${verb} takes on or off; the mode is still ${mode}.` }
+      }
+      const next: Mode = value === 'off' ? 'off' : verb
       // 要在切換之前數：切換後自己也會被算進去
-      const others = verb === 'loop' ? await countOtherLoops($) : 0
-      await setMode($, verb)
+      const others = next === 'loop' ? await countOtherLoops($) : 0
+      await setMode($, next)
       const note = {
         off: 'Voice is off for this session.',
         read: 'This session now reads each reply aloud when it finishes.',
@@ -806,7 +812,7 @@ export const register: Register = on => {
           ? `\nWarning: ${others} other session${others === 1 ? ' also has' : 's also have'} loop on. Saymend takes one dictation at a time, so what you say goes only to the session that opened the microphone first.`
           : ''
 
-      return { text: note[verb] + warning }
+      return { text: note[next] + warning }
     }
 
     // 與 saymend CLI 的用詞一致：cancel＝丟棄（CLI 的 stop 是定稿並保留文字，這裡不提供）

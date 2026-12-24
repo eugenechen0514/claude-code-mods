@@ -301,6 +301,49 @@ test('off 模式：不朗讀', async ($, on) => {
   expect(seen.spoken).toEqual([])
 })
 
+test('read off、loop off 等於 off：不朗讀也不聆聽', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = world(on)
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  for (const args of ['read off', 'loop off']) {
+    // 原本就關著：不能反而打開
+    const reply = await $.command.run({ ...TYPED, command: 'saymend', args })
+    expect(reply.text).toBe('Voice is off for this session.')
+    // 原本開著：要真的關掉
+    await $.command.run({ ...TYPED, command: 'saymend', args: 'read' })
+    await $.command.run({ ...TYPED, command: 'saymend', args })
+    const status = await $.command.run({ ...TYPED, command: 'saymend', args: 'status' })
+    expect(status.text).toContain('mode: off')
+  }
+  await $.turn.complete({ ...TURN, answer: '不該唸。' })
+  await clock.settle()
+
+  expect(seen.spoken).toEqual([])
+  expect(seen.spawned.some(argv => argv[1] === 'dictate')).toBe(false)
+})
+
+test('read on、loop on 等於 read、loop；其他參數不改模式', async ($, on) => {
+  world(on)
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const modeAfter = async (args: string) => {
+    const reply = await $.command.run({ ...TYPED, command: 'saymend', args })
+    const status = await $.command.run({ ...TYPED, command: 'saymend', args: 'status' })
+
+    return { reply: reply.text, mode: /^mode: (\w+)/.exec(status.text ?? '')?.[1] }
+  }
+
+  expect((await modeAfter('read on')).mode).toBe('read')
+  expect((await modeAfter('loop on')).mode).toBe('loop')
+  await $.command.run({ ...TYPED, command: 'saymend', args: 'off' })
+  // 打錯字時不要默默打開
+  expect(await modeAfter('read of')).toEqual({
+    reply: 'read takes on or off; the mode is still off.',
+    mode: 'off',
+  })
+})
+
 test('loop 模式：朗讀後聆聽，聽到的話以使用者身分送出', async ($, on) => {
   const clock = mock.clock(on)
   const seen = world(on, {
